@@ -1,14 +1,62 @@
 """Entry point for the ``cryptodsl`` command."""
 
+from __future__ import annotations
+
 import argparse
+import json
+from pathlib import Path
 
 from cryptodsl import __version__
+from cryptodsl.compiler.compiler import CompileError, compile_source
+from cryptodsl.frontend.parser import ParseError
+from cryptodsl.runtime.runtime import ExecutionError, execute
+
+
+def _parse_hex_inputs(items: list[str]) -> dict[str, bytes]:
+    values: dict[str, bytes] = {}
+    for item in items:
+        if "=" not in item:
+            raise ExecutionError(f"Expected NAME=HEX, got {item!r}")
+        name, value = item.split("=", 1)
+        if name in values:
+            raise ExecutionError(f"Input {name!r} was supplied more than once")
+        try:
+            values[name] = bytes.fromhex(value)
+        except ValueError as exc:
+            raise ExecutionError(f"Input {name!r} is not valid hexadecimal") from exc
+    return values
+
+
+def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    try:
+        algorithm = compile_source(args.source.read_text(encoding="utf-8"))
+        output = execute(algorithm, _parse_hex_inputs(args.input_hex))
+    except (OSError, ParseError, CompileError, ExecutionError) as exc:
+        parser.exit(2, f"cryptodsl: error: {exc}\n")
+
+    print(json.dumps({
+        "algorithm": algorithm.name,
+        "kind": algorithm.kind,
+        "parameter_set": algorithm.parameter_set,
+        "output_hex": output.hex(),
+        "output_bytes": len(output),
+    }, indent=2))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cryptodsl", description="cryptoDSL toolchain")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.parse_args(argv)
+    subcommands = parser.add_subparsers(dest="command")
+
+    run = subcommands.add_parser("run", help="compile and execute a .cdsl program")
+    run.add_argument("source", type=Path, help="path to a .cdsl source file")
+    run.add_argument("--input-hex", action="append", default=[], metavar="NAME=HEX",
+                     help="provide a byte input as hexadecimal; repeat for multiple inputs")
+
+    args = parser.parse_args(argv)
+    if args.command == "run":
+        return _run(args, run)
     parser.print_help()
     return 0
 

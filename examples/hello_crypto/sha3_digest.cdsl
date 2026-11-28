@@ -1,0 +1,11 @@
+# First runnable CryptoDSL example. Input and output values are byte strings.
+algorithm Sha3Digest {
+  kind = "hash"
+  parameter_set = "SHA3-256"
+
+  input message: Bytes
+  output digest: Bytes
+
+  let digest_value = sha3_256(message)
+  return digest_value
+}

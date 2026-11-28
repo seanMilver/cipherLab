@@ -1,0 +1,121 @@
+// CryptoDSL grammar (Lark, LALR(1)).
+//
+// The grammar is deliberately permissive: anything that is about meaning
+// rather than shape (types, scoping, which names exist, where `return` may
+// appear) is checked by the semantic checker.
+//
+// The test suite builds this grammar with Lark's strict mode, so a
+// shift/reduce conflict or overlapping terminals fail the tests instead of
+// being resolved silently.
+
+start: algorithm
+
+// Declarations come first, then statements. Statements are not separated by
+// `;` or newlines, so each one must start with a keyword or a NAME. The first
+// statement may not be an assignment (nothing is assignable before the first
+// `let`), so `input x: [32]` followed by `y = ...` cannot be misread as the
+// type `[32]y`.
+algorithm: "algorithm" NAME "{" decl* (first_stmt stmt*)? "}"
+
+?decl: meta
+     | io_decl
+     | type_alias
+     | fn_def
+
+?first_stmt: let_stmt
+           | for_stmt
+           | if_stmt
+           | return_stmt
+
+meta: META_KEY "=" STRING
+META_KEY.2: "kind" | "parameter_set"
+
+io_decl: IO_DIR NAME ":" type
+IO_DIR.2: "input" | "output"
+
+type_alias: "type" NAME "=" type
+
+fn_def: "fn" NAME "(" [param ("," param)*] ")" "->" type block
+param: NAME ":" type
+
+// ---------- types ----------
+// [32]      a 32-bit word
+// [16][8]   16 bytes
+// [4][32]   four 32-bit words
+// Bytes, Bit, u8, u32, ... and user aliases are NAMEs resolved by the checker.
+?type: NAME                    -> named_type
+     | "[" INT "]" type?       -> seq_type
+
+// ---------- statements ----------
+block: "{" stmt* "}"
+
+?stmt: let_stmt
+     | assign_stmt
+     | for_stmt
+     | if_stmt
+     | return_stmt
+
+let_stmt: "let" NAME [":" type] "=" expr
+// A target is a variable, optionally indexed: x = ..., s[i] = ..., m[i][j] = ...
+// It has its own rule (not `postfix`) so that a statement can never start
+// with `[` or `(`, which would be ambiguous with indexing or calling the
+// end of the previous statement's expression.
+assign_stmt: lvalue "=" expr
+?lvalue: NAME                                  -> var
+       | lvalue "[" expr "]"                   -> index
+for_stmt: "for" NAME "in" expr ".." expr block
+if_stmt: "if" expr block ["else" block]
+return_stmt: "return" expr
+
+// ---------- expressions, lowest -> highest precedence ----------
+// Each level is left-recursive, which makes the operators left-associative.
+// `?` inlines a level when it has a single child.
+?expr:    bor
+        | bor CMP_OP bor                       -> binop
+?bor:     bxor    | bor OR_OP bxor             -> binop
+?bxor:    band    | bxor XOR_OP band           -> binop
+?band:    concat  | band AND_OP concat         -> binop
+?concat:  shift   | concat CAT_OP shift        -> binop
+?shift:   sum     | shift SHIFT_OP sum         -> binop
+?sum:     product | sum ADD_OP product         -> binop
+?product: unary   | product MUL_OP unary       -> binop
+
+?unary: postfix
+      | UN_OP unary                            -> unop
+
+?postfix: atom
+        | NAME "(" [expr ("," expr)*] ")"      -> call
+        | postfix "[" expr "]"                 -> index
+        | postfix "[" expr ".." expr "]"       -> slice
+
+?atom: HEX_NUMBER                              -> hex_lit
+     | BIN_NUMBER                              -> bin_lit
+     | INT                                     -> dec_lit
+     | BYTES_LIT                               -> bytes_lit
+     | NAME                                    -> var
+     | "[" [expr ("," expr)*] "]"              -> seq_lit
+     | "(" expr ")"
+
+// ---------- terminals ----------
+OR_OP: "|"
+XOR_OP: "^"
+AND_OP: "&"
+CAT_OP: "++"
+CMP_OP: "==" | "!=" | "<=" | ">=" | "<" | ">"
+SHIFT_OP: "<<<" | ">>>" | "<<" | ">>"
+ADD_OP: "+" | "-"
+MUL_OP: "*" | "/" | "%"
+UN_OP: "~" | "-"
+
+HEX_NUMBER.2: /0x[0-9a-fA-F]+/
+BIN_NUMBER.2: /0b[01]+/
+BYTES_LIT.3: /h"([0-9a-fA-F]{2})*"/
+
+%import common.CNAME -> NAME
+%import common.INT
+%import common.ESCAPED_STRING -> STRING
+%import common.WS
+
+COMMENT: /#[^\n]*/ | /\/\/[^\n]*/
+%ignore WS
+%ignore COMMENT

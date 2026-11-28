@@ -8,16 +8,19 @@ version = "0.1.0"
 description = "A domain-specific language for describing, running and benchmarking cryptographic algorithms."
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["lark>=1.2"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "interegular>=0.3"]   # interegular: Lark strict-mode grammar check in tests
 
 [project.scripts]
 cryptodsl = "cryptodsl.cli.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"cryptodsl.frontend" = ["*.lark"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
