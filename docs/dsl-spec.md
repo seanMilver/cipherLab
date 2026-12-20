@@ -1,8 +1,8 @@
 # DSL Specification
 
-_Syntax and semantics of the cryptoDSL language: lexical structure, grammar, types and built-in operations._
+_Syntax and semantics of the cipherLab language: lexical structure, grammar, types and built-in operations._
 
-The authoritative grammar is [`src/cryptodsl/frontend/grammar.lark`](../src/cryptodsl/frontend/grammar.lark).
+The authoritative grammar is [`src/cipherlab/frontend/grammar.lark`](../src/cipherlab/frontend/grammar.lark).
 It is parsed by Lark's LALR(1) parser, and the test suite builds it in Lark's strict mode so any
 grammar conflict fails the build.
 
@@ -16,7 +16,7 @@ source --Lark LALR(1)--> parse tree --Transformer--> AST --checker--> checked AS
 |---------|------------------------------|-----------------------------------------------------------|
 | Parse   | `frontend/parser.py`         | malformed syntax (`ParseError`)                           |
 | Check   | `compiler/checker.py`        | unknown names, type mismatches, bad assignments (`CompileError`) |
-| Run     | `runtime/runtime.py`         | wrong input sizes, division by zero, unknown primitives (`ExecutionError`) |
+| Run     | `runtime/runtime.py`         | wrong input sizes, division by zero, missing custom primitives (`ExecutionError`) |
 
 The checker records the semantic type of every expression in a table; the runtime (and a future IR
 lowering) reads types from that table instead of recomputing them.
@@ -55,7 +55,7 @@ Inside an algorithm, declarations (`kind`, `parameter_set`, `type`, `input`, `ou
 first, then statements. Comments start with `#` or `//`. Statements need no separator.
 
 When a file has several algorithms, choose one with `execute(module, inputs, algorithm="KeyGen")` or
-`cryptodsl run file.cdsl --algorithm KeyGen`.
+`cipherlab run file.cdsl --algorithm KeyGen`.
 
 ## Constants
 
@@ -132,6 +132,7 @@ Comparisons bind loosest, so `x & 1 == 0` means `(x & 1) == 0`.
 | `let (a, b) = f(…)`               | unpacks a function's several return values                     |
 | `x = e`, `s[i] = e`, `m[i][j] = e`| target must be a `let` variable or a function parameter        |
 | `for i in a .. b { … }`           | `a`, `b` constant; `b` exclusive; `i` is a read-only `Integer` |
+| `while cond { … }`                | `cond` must be a `Bit`; for loops whose length depends on the data, such as rejection sampling. Nothing stops a loop whose condition never becomes false. |
 | `if cond { … } else { … }`        | `cond` must be a `Bit`                                         |
 | `return e` / `return e1, e2`      | only as the last statement of an algorithm or function; one value per output |
 
@@ -169,8 +170,16 @@ For example, FIPS 203's ByteEncode₁₂ of `parts: [256][12]` is `split_le(join
 
 ## Primitives
 
-A call to a name that is neither a function nor a built-in is a cryptographic primitive, supplied by
-the runtime registry (`DEFAULT_PRIMITIVES`, or the `primitives` argument of `execute`).
+Cryptographic primitives are called like functions but implemented in Python. The four below are always
+available. A custom primitive is named when compiling and supplied when running:
+
+```python
+primitives = {"my_hash": lambda data: ...}             # bytes in, bytes out
+module = compile_source(source, primitives)
+execute(module, inputs, primitives)
+```
+
+Calling any other undefined name is a compile error (`Unknown function 'sha3_265'; did you mean 'sha3_256'?`).
 
 | Primitive          | Arguments                  | Result                                             |
 |--------------------|----------------------------|----------------------------------------------------|
@@ -178,7 +187,7 @@ the runtime registry (`DEFAULT_PRIMITIVES`, or the `primitives` argument of `exe
 | `sha3_512(m)`      | `Bytes` or `[n][8]`        | `[64][8]`                                          |
 | `shake128(m, len)` | bytes, output length       | `[len][8]` if `len` is a constant, else `Bytes`    |
 | `shake256(m, len)` | bytes, output length       | as `shake128`                                      |
-| anything else      | bytes or numbers           | `Bytes`                                            |
+| a custom primitive | bytes or numbers           | `Bytes`                                            |
 
 Because SHAKE output is a stream, asking for more bytes later returns the same prefix, so a
 rejection-sampling loop can request a longer output when it runs short.
@@ -188,5 +197,7 @@ rejection-sampling loop can request a longer output when it runs short.
 * [`examples/hello_crypto/sha3_digest.cdsl`](../examples/hello_crypto/sha3_digest.cdsl): a primitive call.
 * [`examples/chacha20/chacha20_block.cdsl`](../examples/chacha20/chacha20_block.cdsl): the ChaCha20 block
   function written in the DSL, checked against RFC 8439 in `tests/reference/test_chacha20_vectors.py`.
+* [`examples/ml_kem/ml_kem_768.cdsl`](../examples/ml_kem/ml_kem_768.cdsl): ML-KEM-768 (FIPS 203), checked against the
+  NIST ACVP vectors in `tests/reference/test_ml_kem_768_vectors.py`.
 * `tests/unit/test_language_features.py`: FIPS 203 ByteEncode₁₂/ByteDecode₁₂ and SampleNTT parsing written
   in the DSL and checked against the FIPS 203 pseudocode.

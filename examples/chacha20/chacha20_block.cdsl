@@ -1,7 +1,7 @@
 # ChaCha20 block function (RFC 8439, section 2.3).
 # Produces one 64-byte keystream block from a key, a block counter and a nonce.
 #
-#   cryptodsl run examples/chacha20/chacha20_block.cdsl \
+#   cipherlab run examples/chacha20/chacha20_block.cdsl \
 #     --input-hex key=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f \
 #     --input-hex counter=01000000 --input-hex nonce=000000090000004a00000000
 algorithm ChaCha20Block {
@@ -16,7 +16,7 @@ algorithm ChaCha20Block {
   input nonce: [12][8]
   output keystream: [64][8]
 
-  # RFC 8439 reads and writes words little-endian; CryptoDSL words are big-endian.
+  # RFC 8439 reads and writes words little-endian; cipherLab words are big-endian.
   fn bswap(x: Word) -> Word {
     let b: [4][8] = split(x)
     return join([b[3], b[2], b[1], b[0]])

@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Union
 
-from cryptodsl.compiler.types import BIT, BYTE, BYTES, INTEGER, SeqT, TupleT, Type, bit_size, is_word
+from cipherlab.compiler.types import BIT, BYTE, BYTES, INTEGER, SeqT, TupleT, Type, bit_size, is_word
 
 
 class ExecutionError(ValueError):

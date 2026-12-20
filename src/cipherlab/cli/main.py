@@ -1,4 +1,4 @@
-"""Entry point for the ``cryptodsl`` command."""
+"""Entry point for the ``cipherlab`` command."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ import argparse
 import json
 from pathlib import Path
 
-from cryptodsl import __version__
-from cryptodsl.compiler.compiler import CompileError, compile_source
-from cryptodsl.frontend.parser import ParseError
-from cryptodsl.runtime.runtime import ExecutionError, execute
+from cipherlab import __version__
+from cipherlab.compiler.compiler import CompileError, compile_source
+from cipherlab.frontend.parser import ParseError
+from cipherlab.runtime.runtime import ExecutionError, execute
 
 
 def _parse_hex_inputs(items: list[str]) -> dict[str, bytes]:
@@ -33,7 +33,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         algorithm = module.algorithm(args.algorithm)
         outputs = execute(module, _parse_hex_inputs(args.input_hex), algorithm=algorithm.name)
     except (OSError, ParseError, CompileError, ExecutionError) as exc:
-        parser.exit(2, f"cryptodsl: error: {exc}\n")
+        parser.exit(2, f"cipherlab: error: {exc}\n")
 
     print(json.dumps({
         "algorithm": algorithm.name,
@@ -45,7 +45,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="cryptodsl", description="cryptoDSL toolchain")
+    parser = argparse.ArgumentParser(prog="cipherlab", description="cipherLab toolchain")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subcommands = parser.add_subparsers(dest="command")
 

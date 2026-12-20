@@ -1,6 +1,6 @@
 """Semantic types used by the checker and the runtime.
 
-These are distinct from :class:`cryptodsl.frontend.ast.TypeExpr`, which is
+These are distinct from :class:`cipherlab.frontend.ast.TypeExpr`, which is
 what the programmer wrote: ``Word`` and ``[32]`` are different type
 expressions but the same semantic type ``Seq(32, Bit)``.
 """

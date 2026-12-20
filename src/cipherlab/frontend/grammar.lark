@@ -1,4 +1,4 @@
-// CryptoDSL grammar (Lark, LALR(1)).
+// cipherLab grammar (Lark, LALR(1)).
 //
 // The grammar is deliberately permissive: anything that is about meaning
 // rather than shape (types, scoping, which names exist, where `return` may
@@ -34,6 +34,7 @@ algorithm: "algorithm" NAME "{" decl* (first_stmt stmt*)? "}"
 ?first_stmt: let_stmt
            | let_tuple
            | for_stmt
+           | while_stmt
            | if_stmt
            | return_stmt
 
@@ -67,6 +68,7 @@ block: "{" stmt* "}"
      | let_tuple
      | assign_stmt
      | for_stmt
+     | while_stmt
      | if_stmt
      | return_stmt
 
@@ -81,6 +83,7 @@ assign_stmt: lvalue "=" expr
 ?lvalue: NAME                                  -> var
        | lvalue "[" expr "]"                   -> index
 for_stmt: "for" NAME "in" expr ".." expr block
+while_stmt: "while" expr block
 if_stmt: "if" expr block ["else" block]
 // Several values for several outputs (or a tuple-returning function).
 return_stmt: "return" expr ("," expr)*

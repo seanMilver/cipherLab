@@ -1,4 +1,4 @@
-"""Parser for CryptoDSL: Lark LALR(1) parse tree -> AST.
+"""Parser for cipherLab: Lark LALR(1) parse tree -> AST.
 
 ``grammar.lark`` defines the syntax. Lark builds an LALR(1) parser from it
 (reading left to right with one token of lookahead) and produces a parse tree,
@@ -17,7 +17,7 @@ from lark.exceptions import UnexpectedCharacters, UnexpectedEOF, UnexpectedInput
 from .ast import (
     Algorithm, Assign, BinOp, BinOpKind, BytesLit, Call, ConstDecl, FnDef, For, If, Index, IntLit, IODecl,
     Let, LetTuple, Meta, Module, NamedType, Param, Return, SeqLit, SeqType, Slice, SliceFrom, Span,
-    TupleType, TypeAlias, UnOp, UnOpKind, Var,
+    TupleType, TypeAlias, UnOp, UnOpKind, Var, While,
 )
 
 
@@ -110,6 +110,9 @@ class ToAST(Transformer):
     def for_stmt(self, meta, var, start, end, body):
         return For(str(var), start, end, body, span=_span(meta))
 
+    def while_stmt(self, meta, cond, body):
+        return While(cond, body, span=_span(meta))
+
     def if_stmt(self, meta, cond, then_body, else_body):
         return If(cond, then_body, else_body or (), span=_span(meta))
 
@@ -158,7 +161,7 @@ class ToAST(Transformer):
 
 @lru_cache(maxsize=1)
 def _lark() -> Lark:
-    grammar = files("cryptodsl.frontend").joinpath("grammar.lark").read_text(encoding="utf-8")
+    grammar = files("cipherlab.frontend").joinpath("grammar.lark").read_text(encoding="utf-8")
     # The grammar is verified conflict-free by tests/unit/test_parser.py, which
     # builds it with strict=True (that needs the `interegular` dev dependency).
     return Lark(grammar, parser="lalr", propagate_positions=True)
@@ -197,7 +200,7 @@ def _describe_error(error: UnexpectedInput) -> str:
 
 
 def parse(source: str) -> Module:
-    """Parse CryptoDSL source text into a :class:`Module` AST."""
+    """Parse cipherLab source text into a :class:`Module` AST."""
     try:
         tree = _lark().parse(source)
     except UnexpectedInput as error:

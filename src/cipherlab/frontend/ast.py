@@ -1,4 +1,4 @@
-"""Abstract syntax tree for CryptoDSL.
+"""Abstract syntax tree for cipherLab.
 
 The AST records what the programmer wrote, nothing more. Semantic types are
 not stored on the nodes: the checker builds a separate ``node -> Type`` table.
@@ -183,6 +183,14 @@ class For(Stmt):
     var: str
     start: Expr
     end: Expr                       # exclusive
+    body: tuple[Stmt, ...]
+
+
+@dataclass(frozen=True, eq=False)
+class While(Stmt):
+    """Repeats while ``cond`` holds; the number of iterations is not known at compile time."""
+
+    cond: Expr
     body: tuple[Stmt, ...]
 
 

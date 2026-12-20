@@ -1,4 +1,4 @@
-# First runnable CryptoDSL example. Input and output values are byte strings.
+# First runnable cipherLab example. Input and output values are byte strings.
 algorithm Sha3Digest {
   kind = "hash"
   parameter_set = "SHA3-256"

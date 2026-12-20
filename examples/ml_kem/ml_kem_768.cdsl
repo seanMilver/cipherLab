@@ -1,0 +1,349 @@
+# ML-KEM-768, the key-encapsulation mechanism of FIPS 203, written entirely in cipherLab.
+#
+# KeyGen, Encaps and Decaps are the "internal" algorithms 16-18 of FIPS 203: the
+# randomness (d, z, m) is an input, so every run is reproducible. CheckEncapsKey and
+# CheckDecapsKey are the input checks that FIPS 203 requires before Encaps and Decaps
+# (sections 7.2 and 7.3); they return 1 for a valid key and 0 otherwise.
+#
+# Checked against the NIST ACVP vectors in tests/reference/test_ml_kem_768_vectors.py.
+# This is an executable specification: it is slow and not constant-time, so do not
+# use it to protect real data.
+#
+# Coefficients are stored in 32-bit words, always reduced modulo Q, so the product of
+# two coefficients never overflows.
+const N = 256
+const K = 3
+const Q = 3329
+
+type Poly = [N][32]
+type PolyVec = [K][N][32]
+type Seed = [32][8]
+
+# ---------------------------------------------------------------- tables --
+# FIPS 203, Appendix A: ZETAS[i] = 17^BitRev7(i) mod Q
+fn make_zetas() -> [128][32] {
+  let powers: [128][32] = zero()
+  let z: [32] = 1
+  for i in 0 .. 128 {
+    powers[i] = z
+    z = z * 17 % Q
+  }
+  let table: [128][32] = zero()
+  for i in 0 .. 128 {
+    let reversed: [7] = zero()
+    let rest = i
+    for b in 0 .. 7 {
+      reversed[b] = rest % 2 == 1     # lowest bit of i goes to the highest bit of the index
+      rest = rest / 2
+    }
+    table[i] = powers[reversed]
+  }
+  return table
+}
+
+const ZETAS: [128][32] = make_zetas()
+
+# ------------------------------------------------------------------- NTT --
+# Algorithm 9. The "for start / for j" loops of the standard are flattened into one
+# loop over the 128 butterflies of a layer, because loop bounds must be constant.
+fn ntt(f: Poly) -> Poly {
+  let len = 128
+  for layer in 0 .. 7 {
+    for t in 0 .. 128 {
+      let block = t / len
+      let j = block * 2 * len + t % len
+      let x = ZETAS[128 / len + block] * f[j + len] % Q
+      f[j + len] = (f[j] + Q - x) % Q
+      f[j] = (f[j] + x) % Q
+    }
+    len = len / 2
+  }
+  return f
+}
+
+# Algorithm 10. 3303 = 128^-1 mod Q.
+fn ntt_inv(f: Poly) -> Poly {
+  let len = 2
+  for layer in 0 .. 7 {
+    for t in 0 .. 128 {
+      let block = t / len
+      let j = block * 2 * len + t % len
+      let x = f[j]
+      f[j] = (x + f[j + len]) % Q
+      f[j + len] = ZETAS[256 / len - 1 - block] * (f[j + len] + Q - x) % Q
+    }
+    len = len * 2
+  }
+  for i in 0 .. N { f[i] = f[i] * 3303 % Q }
+  return f
+}
+
+# Algorithms 11 and 12: gamma = 17^(2 BitRev7(i) + 1) = +-ZETAS[64 + i / 2]
+fn mul_ntt(f: Poly, g: Poly) -> Poly {
+  let h: Poly = zero()
+  for i in 0 .. 128 {
+    let gamma = ZETAS[64 + i / 2]
+    if i % 2 == 1 { gamma = Q - gamma }
+    let a0 = f[2 * i]
+    let a1 = f[2 * i + 1]
+    let b0 = g[2 * i]
+    let b1 = g[2 * i + 1]
+    h[2 * i] = (a0 * b0 + (a1 * b1 % Q) * gamma) % Q
+    h[2 * i + 1] = (a0 * b1 + a1 * b0) % Q
+  }
+  return h
+}
+
+fn add(f: Poly, g: Poly) -> Poly {
+  for i in 0 .. N { f[i] = (f[i] + g[i]) % Q }
+  return f
+}
+
+fn sub(f: Poly, g: Poly) -> Poly {
+  for i in 0 .. N { f[i] = (f[i] + Q - g[i]) % Q }
+  return f
+}
+
+# Inner product of two vectors in the NTT domain
+fn dot(u: PolyVec, v: PolyVec) -> Poly {
+  let acc: Poly = zero()
+  for i in 0 .. K { acc = add(acc, mul_ntt(u[i], v[i])) }
+  return acc
+}
+
+# -------------------------------------------------------------- sampling --
+# Algorithm 7: uniform polynomial by rejection sampling. The SHAKE output is extended
+# one block (168 bytes) at a time when it runs out.
+fn sample_ntt(seed: [34][8]) -> Poly {
+  let a: Poly = zero()
+  let count = 0
+  let pos = 0
+  let size = 504
+  let stream: Bytes = shake128(seed, size)
+  while count < N {
+    if pos == size {
+      size = size + 168
+      stream = shake128(seed, size)
+    }
+    let d: [2][12] = split_le(join_le(stream[pos +: 3]))
+    pos = pos + 3
+    for s in 0 .. 2 {
+      if count < N {
+        if d[s] < Q {
+          a[count] = 0x00000 ++ d[s]
+          count = count + 1
+        }
+      }
+    }
+  }
+  return a
+}
+
+# Algorithm 8 with eta = 2: (bit0 + bit1) - (bit2 + bit3) for each group of 4 bits
+fn sample_cbd2(b: [128][8]) -> Poly {
+  let nibbles: [N][4] = split_le(join_le(b))
+  let f: Poly = zero()
+  for i in 0 .. N {
+    let n = nibbles[i]
+    let x: [32] = 0
+    let y: [32] = 0
+    if n[3] { x = x + 1 }
+    if n[2] { x = x + 1 }
+    if n[1] { y = y + 1 }
+    if n[0] { y = y + 1 }
+    f[i] = (x + Q - y) % Q
+  }
+  return f
+}
+
+# K noise polynomials from PRF counters offset, offset + 1, ...
+fn sample_vec(sigma: Seed, offset: Integer) -> PolyVec {
+  let v: PolyVec = zero()
+  for i in 0 .. K { v[i] = sample_cbd2(shake256(sigma ++ [offset + i], 128)) }
+  return v
+}
+
+# ------------------------------------------------------------- encoding --
+# ByteEncode_d / ByteDecode_d (algorithms 5 and 6), combined with Compress_d /
+# Decompress_d (section 4.2.1) where d < 12. There is one function per width d,
+# because functions cannot take a size as a parameter.
+#   Compress_d(x)   = round(2^d / Q * x) mod 2^d = floor((x * 2^d + 1664) / Q) mod 2^d
+#   Decompress_d(y) = round(Q / 2^d * y)         = floor((y * Q + 2^(d-1)) / 2^d)
+fn encode12(f: Poly) -> [384][8] {
+  let p: [N][12] = zero()
+  for i in 0 .. N { p[i] = f[i][20 +: 12] }
+  return split_le(join_le(p))
+}
+
+fn decode12(b: [384][8]) -> Poly {
+  let p: [N][12] = split_le(join_le(b))
+  let f: Poly = zero()
+  for i in 0 .. N { f[i] = (0x00000 ++ p[i]) % Q }
+  return f
+}
+
+fn compress_encode10(f: Poly) -> [320][8] {
+  let p: [N][10] = zero()
+  for i in 0 .. N { p[i] = (((f[i] << 10) + 1664) / Q)[22 +: 10] }
+  return split_le(join_le(p))
+}
+
+fn decode_decompress10(b: [320][8]) -> Poly {
+  let p: [N][10] = split_le(join_le(b))
+  let f: Poly = zero()
+  for i in 0 .. N { f[i] = ((0x00000 ++ 0b00 ++ p[i]) * Q + 512) >> 10 }
+  return f
+}
+
+fn compress_encode4(f: Poly) -> [128][8] {
+  let p: [N][4] = zero()
+  for i in 0 .. N { p[i] = (((f[i] << 4) + 1664) / Q)[28 +: 4] }
+  return split_le(join_le(p))
+}
+
+fn decode_decompress4(b: [128][8]) -> Poly {
+  let p: [N][4] = split_le(join_le(b))
+  let f: Poly = zero()
+  for i in 0 .. N { f[i] = ((0x0000000 ++ p[i]) * Q + 8) >> 4 }
+  return f
+}
+
+fn compress_encode1(f: Poly) -> Seed {
+  let p: [N][1] = zero()
+  for i in 0 .. N { p[i] = (((f[i] << 1) + 1664) / Q)[31 +: 1] }
+  return split_le(join_le(p))
+}
+
+# Decompress_1(1) = round(Q / 2) = 1665
+fn decode_decompress1(b: Seed) -> Poly {
+  let p: [N][1] = split_le(join_le(b))
+  let f: Poly = zero()
+  for i in 0 .. N { if p[i] == 1 { f[i] = 1665 } }
+  return f
+}
+
+# ----------------------------------------------------------------- K-PKE --
+# Row i of the matrix A, and column i (a row of its transpose)
+fn matrix_row(rho: Seed, i: Integer) -> PolyVec {
+  let row: PolyVec = zero()
+  for j in 0 .. K { row[j] = sample_ntt(rho ++ [j, i]) }
+  return row
+}
+
+fn matrix_col(rho: Seed, i: Integer) -> PolyVec {
+  let col: PolyVec = zero()
+  for j in 0 .. K { col[j] = sample_ntt(rho ++ [i, j]) }
+  return col
+}
+
+fn ntt_vec(v: PolyVec) -> PolyVec {
+  for i in 0 .. K { v[i] = ntt(v[i]) }
+  return v
+}
+
+# Algorithm 13. The byte 0x03 is the parameter K.
+fn pke_keygen(d: Seed) -> ([1184][8], [1152][8]) {
+  let g = sha3_512(d ++ h"03")
+  let rho = g[0 .. 32]
+  let s = ntt_vec(sample_vec(g[32 .. 64], 0))
+  let e = ntt_vec(sample_vec(g[32 .. 64], 3))
+  let ek: [K][384][8] = zero()
+  let dk: [K][384][8] = zero()
+  for i in 0 .. K {
+    ek[i] = encode12(add(dot(matrix_row(rho, i), s), e[i]))
+    dk[i] = encode12(s[i])
+  }
+  return join(ek) ++ rho, join(dk)
+}
+
+# Algorithm 14
+fn pke_encrypt(ek: [1184][8], m: Seed, r: Seed) -> [1088][8] {
+  let rho = ek[1152 .. 1184]
+  let t: PolyVec = zero()
+  for i in 0 .. K { t[i] = decode12(ek[384 * i +: 384]) }
+  let y = ntt_vec(sample_vec(r, 0))
+  let e1 = sample_vec(r, 3)
+  let e2 = sample_cbd2(shake256(r ++ h"06", 128))
+  let c1: [K][320][8] = zero()
+  for i in 0 .. K { c1[i] = compress_encode10(add(ntt_inv(dot(matrix_col(rho, i), y)), e1[i])) }
+  let v = add(add(ntt_inv(dot(t, y)), e2), decode_decompress1(m))
+  return join(c1) ++ compress_encode4(v)
+}
+
+# Algorithm 15
+fn pke_decrypt(dk: [1152][8], c: [1088][8]) -> Seed {
+  let u: PolyVec = zero()
+  let s: PolyVec = zero()
+  for i in 0 .. K {
+    u[i] = ntt(decode_decompress10(c[320 * i +: 320]))
+    s[i] = decode12(dk[384 * i +: 384])
+  }
+  return compress_encode1(sub(decode_decompress4(c[960 .. 1088]), ntt_inv(dot(s, u))))
+}
+
+# ---------------------------------------------------------------- ML-KEM --
+# Algorithm 16
+algorithm KeyGen {
+  kind = "kem"
+  parameter_set = "ML-KEM-768"
+  input d: Seed
+  input z: Seed
+  output ek: [1184][8]
+  output dk: [2400][8]
+  let (ek_pke, dk_pke) = pke_keygen(d)
+  return ek_pke, dk_pke ++ ek_pke ++ sha3_256(ek_pke) ++ z
+}
+
+# Algorithm 17
+algorithm Encaps {
+  kind = "kem"
+  parameter_set = "ML-KEM-768"
+  input ek: [1184][8]
+  input m: Seed
+  output k: Seed
+  output c: [1088][8]
+  let g = sha3_512(m ++ sha3_256(ek))
+  return g[0 .. 32], pke_encrypt(ek, m, g[32 .. 64])
+}
+
+# Algorithm 18. dk = dk_pke (1152) ++ ek (1184) ++ H(ek) (32) ++ z (32)
+algorithm Decaps {
+  kind = "kem"
+  parameter_set = "ML-KEM-768"
+  input dk: [2400][8]
+  input c: [1088][8]
+  output k: Seed
+  let m = pke_decrypt(dk[0 .. 1152], c)
+  let g = sha3_512(m ++ dk[2336 .. 2368])
+  let key = g[0 .. 32]
+  if c != pke_encrypt(dk[1152 .. 2336], m, g[32 .. 64]) {
+    # implicit rejection: a wrong ciphertext gives an unrelated key, not an error
+    key = shake256(dk[2368 .. 2400] ++ c, 32)
+  }
+  return key
+}
+
+# Section 7.2, modulus check: every coefficient in the key is already below Q
+algorithm CheckEncapsKey {
+  kind = "kem"
+  parameter_set = "ML-KEM-768"
+  input ek: [1184][8]
+  output valid: [8]
+  let ok: [8] = 1
+  for i in 0 .. K {
+    let part = ek[384 * i +: 384]
+    if encode12(decode12(part)) != part { ok = 0 }
+  }
+  return ok
+}
+
+# Section 7.3, hash check: the stored H(ek) matches the stored ek
+algorithm CheckDecapsKey {
+  kind = "kem"
+  parameter_set = "ML-KEM-768"
+  input dk: [2400][8]
+  output valid: [8]
+  let ok: [8] = 1
+  if sha3_256(dk[1152 .. 2336]) != dk[2336 .. 2368] { ok = 0 }
+  return ok
+}

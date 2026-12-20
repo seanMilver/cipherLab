@@ -1,3 +1,3 @@
 # Requirements
 
-_Functional and non-functional requirements for cryptoDSL._
+_Functional and non-functional requirements for cipherLab._

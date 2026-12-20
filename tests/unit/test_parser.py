@@ -1,10 +1,10 @@
 import pytest
 
-from cryptodsl.frontend.ast import (
+from cipherlab.frontend.ast import (
     Assign, BinOp, BinOpKind, BytesLit, Call, For, If, Index, IntLit, Let, NamedType, Return, SeqLit,
     SeqType, Slice, UnOp, UnOpKind, Var,
 )
-from cryptodsl.frontend.parser import ParseError, parse
+from cipherlab.frontend.parser import ParseError, parse
 
 
 def parse_alg(source: str):
@@ -155,7 +155,7 @@ def test_parse_error_reports_line_and_column():
 def test_grammar_has_no_lalr_conflicts():
     from lark import Lark
     from importlib.resources import files
-    grammar = files("cryptodsl.frontend").joinpath("grammar.lark").read_text(encoding="utf-8")
+    grammar = files("cipherlab.frontend").joinpath("grammar.lark").read_text(encoding="utf-8")
     Lark(grammar, parser="lalr", strict=True)       # raises GrammarError on any conflict
 
 

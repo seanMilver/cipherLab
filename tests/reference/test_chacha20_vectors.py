@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from cryptodsl.compiler.compiler import compile_source
-from cryptodsl.runtime.runtime import execute
+from cipherlab.compiler.compiler import compile_source
+from cipherlab.runtime.runtime import execute
 
 EXAMPLE = Path(__file__).parents[2] / "examples" / "chacha20" / "chacha20_block.cdsl"
 

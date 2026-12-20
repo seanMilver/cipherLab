@@ -1,7 +1,7 @@
 import pytest
 
-from cryptodsl.compiler.compiler import compile_source
-from cryptodsl.runtime.runtime import ExecutionError, execute
+from cipherlab.compiler.compiler import compile_source
+from cipherlab.runtime.runtime import ExecutionError, execute
 
 SHA3 = """
 algorithm Sha3Digest {
@@ -118,19 +118,20 @@ def test_division_by_zero():
         run32("return x / y", 1, 0)
 
 
-def test_execute_unknown_primitive():
-    algorithm = compile_source(SHA3.replace("sha3_256", "nope"))
-    with pytest.raises(ExecutionError, match="Unknown primitive 'nope'"):
+def test_custom_primitive_must_be_given_to_execute():
+    algorithm = compile_source(SHA3.replace("sha3_256", "nope"), primitives=["nope"])
+    with pytest.raises(ExecutionError, match="Primitive 'nope' was not given to execute"):
         execute(algorithm, {"message": b""})
 
 
 def test_custom_primitive_can_be_registered():
     # `reverse` is now a built-in, so the custom primitive gets another name
-    algorithm = compile_source(SHA3.replace("sha3_256", "flip"))
-    assert execute(algorithm, {"message": b"abc"}, {"flip": lambda b: b[::-1]}) == {"digest": b"cba"}
+    primitives = {"flip": lambda b: b[::-1]}
+    algorithm = compile_source(SHA3.replace("sha3_256", "flip"), primitives)
+    assert execute(algorithm, {"message": b"abc"}, primitives) == {"digest": b"cba"}
 
 
 def test_primitive_must_return_bytes():
-    algorithm = compile_source(SHA3.replace("sha3_256", "bad"))
+    algorithm = compile_source(SHA3.replace("sha3_256", "bad"), primitives=["bad"])
     with pytest.raises(ExecutionError, match="expected bytes"):
         execute(algorithm, {"message": b""}, {"bad": lambda b: "text"})

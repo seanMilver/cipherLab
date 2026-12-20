@@ -1,5 +1,5 @@
-from cryptodsl import __version__
-from cryptodsl.cli.main import main
+from cipherlab import __version__
+from cipherlab.cli.main import main
 
 
 def test_version_is_set():

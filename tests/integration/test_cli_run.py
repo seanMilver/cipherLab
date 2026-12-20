@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from cryptodsl.cli.main import main
+from cipherlab.cli.main import main
 
 EXAMPLE = Path(__file__).parents[2] / "examples" / "hello_crypto" / "sha3_digest.cdsl"
 

@@ -1,7 +1,7 @@
 import pytest
 
-from cryptodsl.compiler.compiler import CompileError, compile_source
-from cryptodsl.compiler.types import BIT, BYTES, INTEGER, SeqT, word
+from cipherlab.compiler.compiler import CompileError, compile_source
+from cipherlab.compiler.types import BIT, BYTES, INTEGER, SeqT, word
 
 SHA3 = """
 algorithm Sha3Digest {

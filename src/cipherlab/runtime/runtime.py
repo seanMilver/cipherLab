@@ -1,4 +1,4 @@
-"""Interpreter for checked CryptoDSL programs.
+"""Interpreter for checked cipherLab programs.
 
 It walks the checked AST and takes everything it needs from the checker's
 tables: the type of each node (literal widths, the target of ``split``,
@@ -15,11 +15,11 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping
 
-from cryptodsl.compiler.checker import CheckedAlgorithm, CheckedModule
-from cryptodsl.compiler.types import BYTES, INTEGER, SeqT, TupleT, Type, is_bytes_like, is_word
-from cryptodsl.frontend.ast import (
+from cipherlab.compiler.checker import CheckedAlgorithm, CheckedModule
+from cipherlab.compiler.types import BYTES, INTEGER, SeqT, TupleT, Type, is_bytes_like, is_word
+from cipherlab.frontend.ast import (
     Assign, BinOp, BinOpKind, BytesLit, Call, ConstDecl, Expr, For, If, Index, IntLit, Let, LetTuple, Return,
-    SeqLit, Slice, SliceFrom, Stmt, UnOp, UnOpKind, Var,
+    SeqLit, Slice, SliceFrom, Stmt, UnOp, UnOpKind, Var, While,
 )
 
 from .values import ExecutionError, Value, Word, convert, decode, encode, from_bits, to_bits
@@ -181,6 +181,10 @@ class _Interpreter:
                 env[stmt.var] = i
                 for inner in stmt.body:
                     self.execute(inner, env)
+        elif isinstance(stmt, While):
+            while self.eval(stmt.cond, env):
+                for inner in stmt.body:
+                    self.execute(inner, env)
         elif isinstance(stmt, If):
             for inner in stmt.then_body if self.eval(stmt.cond, env) else stmt.else_body:
                 self.execute(inner, env)
@@ -292,7 +296,7 @@ class _Interpreter:
         try:
             primitive = self.primitives[name]
         except KeyError:
-            raise ExecutionError(f"Unknown primitive {name!r}") from None
+            raise ExecutionError(f"Primitive {name!r} was not given to execute()") from None
         arguments = []
         for arg in expr.args:
             value, arg_type = self.eval(arg, env), self.types[arg]
@@ -316,7 +320,7 @@ def execute(
 ) -> dict[str, bytes]:
     """Run one algorithm on byte-string inputs and return its outputs by name.
 
-    ``program`` is what :func:`~cryptodsl.compiler.compiler.compile_source`
+    ``program`` is what :func:`~cipherlab.compiler.compiler.compile_source`
     returns; ``algorithm`` picks one when the file defines several. Each input
     is decoded into its declared type (``[16][8]`` needs exactly 16 bytes,
     ``[32]`` needs 4 bytes, big-endian) and each output is encoded back to

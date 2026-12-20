@@ -16,12 +16,14 @@ A program can be syntactically valid and still be rejected here, for example
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from difflib import get_close_matches
 
-from cryptodsl.frontend.ast import (
+from cipherlab.frontend.ast import (
     Algorithm, Assign, BinOp, BinOpKind, BytesLit, Call, ConstDecl, Expr, FnDef, For, If, Index, IntLit,
     Let, LetTuple, Module, NamedType, Node, Param, Return, SeqLit, SeqType, Slice, SliceFrom, Stmt,
-    TupleType, TypeAlias, TypeExpr, UnOp, UnOpKind, Var,
+    TupleType, TypeAlias, TypeExpr, UnOp, UnOpKind, Var, While,
 )
 
 from .types import (
@@ -36,14 +38,15 @@ class CompileError(ValueError):
 
 BUILTIN_FUNCTIONS = frozenset({"join", "split", "join_le", "split_le", "reverse", "zero"})
 
-# Primitives the checker knows the result size of. Any other unknown call is
-# a generic primitive (Bytes in, Bytes out) resolved by the runtime registry.
+# Primitives every program can use, with the result sizes the checker knows.
+# Custom primitives (Bytes in, Bytes out) must be named when compiling; a call
+# to any other name is an error.
 FIXED_DIGESTS = {"sha3_256": 32, "sha3_512": 64}
 XOFS = frozenset({"shake128", "shake256"})
 
 RESERVED_WORDS = frozenset({
     "algorithm", "kind", "parameter_set", "input", "output", "type", "fn", "const",
-    "let", "for", "in", "if", "else", "return",
+    "let", "for", "while", "in", "if", "else", "return",
 })
 REQUIRED_METADATA = ("kind", "parameter_set")
 
@@ -158,13 +161,14 @@ def _needs_context(expr: Expr) -> bool:
 
 
 class _Checker:
-    def __init__(self, module: Module):
+    def __init__(self, module: Module, primitives: Iterable[str] = ()):
         self.module = module
+        self.custom_primitives = frozenset(primitives)
         self.types: dict[Node, Type] = {}
         self.call_targets: dict[Call, FnDef] = {}
         self.aliases: dict[str, Type] = {}
         self.functions: dict[str, tuple[FnDef, FunctionSig]] = {}
-        # Every function name visible somewhere, to tell "defined later" apart from "a primitive".
+        # Every function name visible somewhere, to tell "defined later" apart from "undefined".
         self.declared_functions = {item.name for item in module.items if isinstance(item, FnDef)}
         self.const_values: dict[str, int] = {}
         self.module_scope = _Scope()
@@ -364,6 +368,11 @@ class _Checker:
         for stmt in body:
             self._check_stmt(stmt, inner)
 
+    def _check_condition(self, cond: Expr, scope: _Scope, keyword: str) -> None:
+        t = self._infer(cond, scope)
+        if t != BIT:
+            raise _error(f"The condition of {keyword!r} must be a Bit (a comparison), got {t}", cond)
+
     def _check_stmt(self, stmt: Stmt, scope: _Scope) -> None:
         if isinstance(stmt, Let):
             declared = self._resolve(stmt.declared_type) if stmt.declared_type is not None else None
@@ -409,10 +418,12 @@ class _Checker:
             self._declare(body_scope, stmt.var, stmt, INTEGER, "loop variable")
             self._check_block(stmt.body, body_scope)
 
+        elif isinstance(stmt, While):
+            self._check_condition(stmt.cond, scope, "while")
+            self._check_block(stmt.body, scope)
+
         elif isinstance(stmt, If):
-            cond_type = self._infer(stmt.cond, scope)
-            if cond_type != BIT:
-                raise _error(f"The condition of 'if' must be a Bit (a comparison), got {cond_type}", stmt.cond)
+            self._check_condition(stmt.cond, scope, "if")
             self._check_block(stmt.then_body, scope)
             self._check_block(stmt.else_body, scope)
 
@@ -663,7 +674,13 @@ class _Checker:
             raise _error(f"Function {name!r} is used before it is defined; a function can only call "
                          "functions defined above it", expr)
 
-        return self._infer_primitive(expr, scope)
+        primitives = self.custom_primitives | FIXED_DIGESTS.keys() | XOFS
+        if name in primitives:
+            return self._infer_primitive(expr, scope)
+
+        similar = get_close_matches(name, sorted(primitives | BUILTIN_FUNCTIONS | self.functions.keys()), n=1)
+        hint = f"; did you mean {similar[0]!r}?" if similar else ""
+        raise _error(f"Unknown function {name!r}{hint}", expr)
 
     def _infer_primitive(self, expr: Call, scope: _Scope) -> Type:
         """Primitives are implemented by the runtime registry (e.g. hashlib)."""
@@ -701,6 +718,9 @@ class _Checker:
         return BYTES
 
 
-def check(module: Module) -> CheckedModule:
-    """Run the semantic checks on a parsed module."""
-    return _Checker(module).check()
+def check(module: Module, primitives: Iterable[str] = ()) -> CheckedModule:
+    """Run the semantic checks on a parsed module.
+
+    ``primitives`` names the custom primitives the program may call.
+    """
+    return _Checker(module, primitives).check()

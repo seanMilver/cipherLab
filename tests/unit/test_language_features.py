@@ -5,11 +5,12 @@ import random
 
 import pytest
 
-from cryptodsl.compiler.compiler import CompileError, compile_source
-from cryptodsl.compiler.types import BYTES, SeqT, word
-from cryptodsl.frontend.ast import ConstDecl, FnDef, LetTuple, SliceFrom, TupleType
-from cryptodsl.frontend.parser import parse
-from cryptodsl.runtime.runtime import ExecutionError, execute
+from cipherlab.compiler.checker import FIXED_DIGESTS, XOFS
+from cipherlab.compiler.compiler import CompileError, compile_source
+from cipherlab.compiler.types import BYTES, SeqT, word
+from cipherlab.frontend.ast import ConstDecl, FnDef, LetTuple, SliceFrom, TupleType
+from cipherlab.frontend.parser import parse
+from cipherlab.runtime.runtime import DEFAULT_PRIMITIVES, ExecutionError, execute
 
 BYTE = word(8)
 
@@ -67,6 +68,101 @@ def test_overridden_digest_must_have_the_right_size():
     source = algorithm("return sha3_256(m)", "input m: Bytes\n output o: Bytes")
     with pytest.raises(ExecutionError, match="returned 3 bytes, expected 32"):
         run(source, {"m": b""}, primitives={"sha3_256": lambda data: b"abc"})
+
+
+@pytest.mark.parametrize("call, message", [
+    ("sha3_265(m)", "Unknown function 'sha3_265'; did you mean 'sha3_256'\\? at line"),
+    ("helpr(m)", "Unknown function 'helpr'; did you mean 'helper'\\?"),
+    ("qqq(m)", "Unknown function 'qqq' at line"),
+])
+def test_undefined_function_is_a_compile_error(call, message):
+    # The result is never used, so nothing but this check would catch the mistake.
+    source = "fn helper(a: Bytes) -> Bytes { return a }\n" + algorithm(
+        f"let unused = {call}\nreturn m", "input m: Bytes\n output o: Bytes")
+    with pytest.raises(CompileError, match=message):
+        compile_source(source)
+
+
+def test_checker_knows_every_default_primitive():
+    assert set(DEFAULT_PRIMITIVES) == set(FIXED_DIGESTS) | XOFS
+
+
+# ----------------------------------------------------------------- while --
+
+def test_while_loop():
+    source = algorithm(
+        """
+        let n = x
+        let steps: [16] = 0
+        while n != 1 {
+          if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+          steps = steps + 1
+        }
+        return steps
+        """,
+        "input x: [16]\n output o: [16]")
+    assert run(source, {"x": (27).to_bytes(2, "big")})["o"] == (111).to_bytes(2, "big")
+    assert run(source, {"x": (1).to_bytes(2, "big")})["o"] == bytes(2)        # condition false at once
+
+
+@pytest.mark.parametrize("body, message", [
+    ("while x { }\nreturn x", r"condition of 'while' must be a Bit \(a comparison\), got \[8\]"),
+    ("while x == 0 { return x }\nreturn x", "only allowed as the last statement"),
+    ("while x == 0 { let t = x }\nreturn t", "Unknown value 't'"),
+    ("let while = x\nreturn x", "reserved word"),
+])
+def test_while_errors(body, message):
+    with pytest.raises(CompileError, match=message):
+        compile_source(algorithm(body, "input x: [8]\n output o: [8]"))
+
+
+# FIPS 203, Algorithm 7, with its unbounded rejection loop. Starting from one
+# SHAKE block (112 candidates for 256 coefficients) forces the stream to grow.
+SAMPLE_NTT = """
+const N = 256
+const Q = 3329
+
+algorithm SampleNTT {
+  kind = "sampler"
+  parameter_set = "ML-KEM"
+  input seed: [34][8]
+  output coeffs: [N][16]
+  let a: [N][16] = zero()
+  let count = 0
+  let pos = 0
+  let size = 168
+  let stream: Bytes = shake128(seed, size)
+  while count < N {
+    if pos == size {
+      size = size + 168
+      stream = shake128(seed, size)
+    }
+    let d: [2][12] = split_le(join_le(stream[pos +: 3]))
+    pos = pos + 3
+    for s in 0 .. 2 {
+      if count < N {
+        if d[s] < Q {
+          a[count] = 0b0000 ++ d[s]
+          count = count + 1
+        }
+      }
+    }
+  }
+  return a
+}
+"""
+
+
+def test_sample_ntt_with_while_matches_fips_203():
+    module = compile_source(SAMPLE_NTT)
+    for i in range(5):
+        seed = bytes(range(32)) + bytes([i, 1])
+        stream = hashlib.shake_128(seed).digest(3000)
+        expected = []
+        for b0, b1, b2 in zip(stream[0::3], stream[1::3], stream[2::3]):
+            expected += [d for d in (b0 + 256 * (b1 % 16), b1 // 16 + 16 * b2) if d < 3329]
+        out = execute(module, {"seed": seed})["coeffs"]
+        assert [int.from_bytes(out[j:j + 2], "big") for j in range(0, 512, 2)] == expected[:256]
 
 
 # ------------------------------------------------- modules and outputs --
@@ -157,8 +253,7 @@ def test_functions_are_visible_only_after_definition_and_algorithm_locals_stay_l
       return f(x) }
     algorithm B { kind = "k" parameter_set = "p" input x: [8] output o: [8] return f(x) }
     """
-    # B cannot see A's f, so f(x) is taken as an (unknown) primitive returning Bytes
-    with pytest.raises(CompileError, match=r"The return value expects \[8\], got Bytes"):
+    with pytest.raises(CompileError, match="Unknown function 'f' at line 5"):      # B cannot see A's f
         compile_source(local)
 
 
