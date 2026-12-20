@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Union
 
-from cryptodsl.compiler.types import BIT, BYTE, BYTES, INTEGER, SeqT, Type, bit_size, is_word
+from cryptodsl.compiler.types import BIT, BYTE, BYTES, INTEGER, SeqT, TupleT, Type, bit_size, is_word
 
 
 class ExecutionError(ValueError):
@@ -108,6 +108,8 @@ def convert(value: Value, t: Type) -> Value:
         return bytes(to_bits(item, BYTE) for item in value)
     if t == INTEGER:
         return value
+    if isinstance(t, TupleT):
+        return tuple(convert(item, elem) for item, elem in zip(value, t.elems))
     if t == BIT:
         return bool(value)
     if is_word(t):

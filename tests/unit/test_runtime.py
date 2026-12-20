@@ -17,7 +17,7 @@ algorithm Sha3Digest {
 
 def run(body: str, inputs: dict[str, bytes], decls: str, output: str = "[32]", **kw) -> bytes:
     source = f'algorithm T {{\n kind = "k"\n parameter_set = "p"\n {decls}\n output o: {output}\n{body}\n}}'
-    return execute(compile_source(source), inputs, **kw)
+    return execute(compile_source(source), inputs, **kw)["o"]
 
 
 def run32(body: str, x: int, y: int = 0) -> int:
@@ -89,7 +89,7 @@ def test_bytes_literal_concat_and_primitives():
 
 def test_execute_hashes_input():
     algorithm = compile_source(SHA3)
-    assert execute(algorithm, {"message": b"abc"}).hex() == (
+    assert execute(algorithm, {"message": b"abc"})["digest"].hex() == (
         "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
     )
 
@@ -125,8 +125,9 @@ def test_execute_unknown_primitive():
 
 
 def test_custom_primitive_can_be_registered():
-    algorithm = compile_source(SHA3.replace("sha3_256", "reverse"))
-    assert execute(algorithm, {"message": b"abc"}, {"reverse": lambda b: b[::-1]}) == b"cba"
+    # `reverse` is now a built-in, so the custom primitive gets another name
+    algorithm = compile_source(SHA3.replace("sha3_256", "flip"))
+    assert execute(algorithm, {"message": b"abc"}, {"flip": lambda b: b[::-1]}) == {"digest": b"cba"}
 
 
 def test_primitive_must_return_bytes():

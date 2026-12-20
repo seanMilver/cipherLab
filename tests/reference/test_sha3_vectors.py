@@ -16,4 +16,4 @@ EXAMPLE = Path(__file__).parents[2] / "examples" / "hello_crypto" / "sha3_digest
 ])
 def test_sha3_256_known_answers(message, digest):
     algorithm = compile_source(EXAMPLE.read_text(encoding="utf-8"))
-    assert execute(algorithm, {"message": message}).hex() == digest
+    assert execute(algorithm, {"message": message})["digest"].hex() == digest

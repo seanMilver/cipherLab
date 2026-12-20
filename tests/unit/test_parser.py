@@ -6,6 +6,11 @@ from cryptodsl.frontend.ast import (
 )
 from cryptodsl.frontend.parser import ParseError, parse
 
+
+def parse_alg(source: str):
+    """Parse a file and return its only algorithm."""
+    return parse(source).algorithms[0]
+
 SHA3 = """
 algorithm Sha3Digest {
   kind = "hash"
@@ -24,13 +29,13 @@ def wrap(body: str) -> str:
 
 def expr_of(text: str):
     """Parse ``text`` as the value of a let statement."""
-    let = parse(wrap(f"let x = {text}")).body[0]
+    let = parse_alg(wrap(f"let x = {text}")).body[0]
     assert isinstance(let, Let)
     return let.value
 
 
 def test_parse_sha3_example():
-    algorithm = parse(SHA3)
+    algorithm = parse_alg(SHA3)
     assert algorithm.name == "Sha3Digest"
     assert algorithm.kind == "hash"
     assert algorithm.parameter_set == "SHA3-256"
@@ -40,7 +45,7 @@ def test_parse_sha3_example():
     assert isinstance(let, Let) and let.name == "digest_value" and let.declared_type is None
     assert isinstance(let.value, Call) and let.value.func == "sha3_256"
     assert isinstance(let.value.args[0], Var) and let.value.args[0].name == "message"
-    assert isinstance(ret, Return) and isinstance(ret.value, Var) and ret.value.name == "digest_value"
+    assert isinstance(ret, Return) and isinstance(ret.values[0], Var) and ret.values[0].name == "digest_value"
 
 
 def test_zero_argument_call_is_not_a_variable():
@@ -50,7 +55,7 @@ def test_zero_argument_call_is_not_a_variable():
 
 
 def test_nodes_carry_source_positions():
-    let = parse(SHA3).body[0]
+    let = parse_alg(SHA3).body[0]
     assert (let.span.line, let.span.column) == (7, 3)
     assert (let.value.span.line, let.value.span.column) == (7, 22)
 
@@ -97,7 +102,7 @@ def test_unary_and_postfix():
 
 
 def test_types_and_declarations():
-    algorithm = parse(wrap("""
+    algorithm = parse_alg(wrap("""
       type Word = [32]
       input key: [16][8]
       fn f(a: Word, n: Integer) -> [4]Word { return [a, a, a, a] }
@@ -114,7 +119,7 @@ def test_types_and_declarations():
 
 
 def test_statements():
-    body = parse(wrap("""
+    body = parse_alg(wrap("""
       let s: [4][8] = h"00010203"
       for i in 0 .. 4 {
         s[i] = s[i] + 1
@@ -133,18 +138,18 @@ def test_statements():
     ("algorithm X {", "Unexpected end of input"),
     (SHA3 + "extra", "Unexpected 'extra'"),
     (SHA3.replace("sha3_256(message)", "sha3_256(message;"), "Unexpected character ';'"),
-    (SHA3.replace("let digest_value =", "let ="), "expected a name"),
+    (SHA3.replace("let digest_value =", "let ="), "Unexpected '=' at line 7, column 7; expected .*a name"),
     (wrap('let x = h"abc"\nreturn x'), "Unexpected"),           # odd number of hex digits
     (wrap('let x = a == b == c\nreturn x'), "Unexpected"),     # comparisons do not chain
 ])
 def test_parse_errors(source, message):
     with pytest.raises(ParseError, match=message):
-        parse(source)
+        parse_alg(source)
 
 
 def test_parse_error_reports_line_and_column():
     with pytest.raises(ParseError, match="line 7, column 38"):
-        parse(SHA3.replace("sha3_256(message)", "sha3_256(message;"))
+        parse_alg(SHA3.replace("sha3_256(message)", "sha3_256(message;"))
 
 
 def test_grammar_has_no_lalr_conflicts():
@@ -156,13 +161,13 @@ def test_grammar_has_no_lalr_conflicts():
 
 def test_sequence_type_is_not_merged_with_next_statement():
     # `[32]` followed by a statement must stay `[32]`, not become the type `[32]acc`.
-    algorithm = parse(wrap("input x: [32]\nlet acc = x\nacc = acc + 1\nreturn acc"))
+    algorithm = parse_alg(wrap("input x: [32]\nlet acc = x\nacc = acc + 1\nreturn acc"))
     assert algorithm.inputs[0].type.elem is None
     assert [type(stmt) for stmt in algorithm.body] == [Let, Assign, Return]
 
 
 def test_statement_after_expression_is_not_indexing():
-    body = parse(wrap("let a = b\nlet c = [1, 2]\nreturn a")).body
+    body = parse_alg(wrap("let a = b\nlet c = [1, 2]\nreturn a")).body
     assert isinstance(body[0].value, Var) and isinstance(body[1].value, SeqLit)
 
 
@@ -174,4 +179,4 @@ def test_statement_after_expression_is_not_indexing():
 ])
 def test_statement_shape_errors(body):
     with pytest.raises(ParseError):
-        parse(wrap(body))
+        parse_alg(wrap(body))

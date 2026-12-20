@@ -20,24 +20,24 @@ def program(body: str, inputs: str = "input x: [32]\n input y: [32]", output: st
 
 
 def test_sha3_example_checks():
-    checked = compile_source(SHA3)
-    assert checked.name == "Sha3Digest"
-    assert checked.input_types == {"message": BYTES}
-    assert (checked.output_name, checked.output_type) == ("digest", BYTES)
+    algorithm = compile_source(SHA3).algorithm()
+    assert algorithm.name == "Sha3Digest"
+    assert algorithm.input_types == {"message": BYTES}
+    assert algorithm.outputs == (("digest", BYTES),)
 
 
 def test_types_are_recorded_per_node():
     checked = compile_source(program("let z = x ^ y\nlet n = 3\nlet b = x == y\nreturn z + 1"))
-    let_z, let_n, let_b, ret = checked.ast.body
+    let_z, let_n, let_b, ret = checked.algorithm().ast.body
     assert checked.types[let_z] == word(32)
     assert checked.types[let_n] == INTEGER
     assert checked.types[let_b] == BIT
-    assert checked.types[ret.value.right] == word(32)      # the literal 1 takes x's width
+    assert checked.types[ret.values[0].right] == word(32)      # the literal 1 takes x's width
 
 
 def test_literal_takes_width_from_either_side():
     checked = compile_source(program("return 1 + x"))
-    assert checked.types[checked.ast.body[0].value.left] == word(32)
+    assert checked.types[checked.algorithm().ast.body[0].values[0].left] == word(32)
 
 
 def test_aliases_sequences_and_builtins():
@@ -49,7 +49,7 @@ def test_aliases_sequences_and_builtins():
         let top: [4] = x[0 .. 4]
         return words[1]
         """))
-    lets = checked.ast.body
+    lets = checked.algorithm().ast.body
     assert checked.types[lets[0]] == SeqT(8, word(8))
     assert checked.types[lets[1]] == SeqT(2, word(32))
     assert checked.types[lets[2]] == word(4)
@@ -111,7 +111,8 @@ def test_function_errors(body, message):
     ('kind = "hash"', "", "'kind' and 'parameter_set'"),
     ('kind = "hash"', 'kind = "hash"\n kind = "mac"', "'kind' may be declared only once"),
     ("input message: Bytes", "input message: [3]", "whole number of bytes"),
-    ("output digest: Bytes", "output digest: Bytes\n output other: Bytes", "exactly one declared output"),
+    ("output digest: Bytes", "output digest: Bytes\n output other: Bytes",
+     r"The return value expects \(Bytes, Bytes\), got \[32\]\[8\]"),     # two outputs need two values
     ("let digest_value", "let message", "Duplicate declaration for 'message'"),
     ("let digest_value", "let digest", "Duplicate declaration for 'digest'"),
 ])

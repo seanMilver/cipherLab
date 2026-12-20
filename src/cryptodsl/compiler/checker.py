@@ -1,10 +1,14 @@
 """Semantic checker: scopes, name resolution and type checking.
 
-Input is the AST from the parser; output is a :class:`CheckedAlgorithm`, the
-same AST plus a table giving the semantic type of every expression (and of
-every ``let``, assignment target, return and parameter). Later stages (the
-runtime today, the IR lowering later) read types from that table instead of
-recomputing them.
+Input is the module AST from the parser; output is a :class:`CheckedModule`:
+the same AST plus
+
+* a table giving the semantic type of every expression (and of every
+  ``let``, assignment target, return, constant and parameter), and
+* a table saying which function definition each call refers to.
+
+Later stages (the runtime today, the IR lowering later) read these tables
+instead of recomputing anything.
 
 A program can be syntactically valid and still be rejected here, for example
 ``x ^ y`` where ``x: [32]`` and ``y: [16]``.
@@ -15,12 +19,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from cryptodsl.frontend.ast import (
-    Algorithm, Assign, BinOp, BinOpKind, BytesLit, Call, Expr, FnDef, For, If, Index, IntLit, Let,
-    NamedType, Node, Param, Return, SeqLit, SeqType, Slice, Stmt, TypeExpr, UnOp, UnOpKind, Var,
+    Algorithm, Assign, BinOp, BinOpKind, BytesLit, Call, ConstDecl, Expr, FnDef, For, If, Index, IntLit,
+    Let, LetTuple, Module, NamedType, Node, Param, Return, SeqLit, SeqType, Slice, SliceFrom, Stmt,
+    TupleType, TypeAlias, TypeExpr, UnOp, UnOpKind, Var,
 )
 
 from .types import (
-    BIT, BUILTIN_TYPES, BYTE, BYTES, INTEGER, SeqT, Type, bit_size, is_bitwise, is_byte_seq,
+    BIT, BUILTIN_TYPES, BYTE, BYTES, INTEGER, SeqT, TupleT, Type, bit_size, is_bitwise, is_byte_seq,
     is_bytes_like, is_numeric, is_word, unify,
 )
 
@@ -29,9 +34,15 @@ class CompileError(ValueError):
     pass
 
 
-BUILTIN_FUNCTIONS = frozenset({"join", "split"})
+BUILTIN_FUNCTIONS = frozenset({"join", "split", "join_le", "split_le", "reverse", "zero"})
+
+# Primitives the checker knows the result size of. Any other unknown call is
+# a generic primitive (Bytes in, Bytes out) resolved by the runtime registry.
+FIXED_DIGESTS = {"sha3_256": 32, "sha3_512": 64}
+XOFS = frozenset({"shake128", "shake256"})
+
 RESERVED_WORDS = frozenset({
-    "algorithm", "kind", "parameter_set", "input", "output", "type", "fn",
+    "algorithm", "kind", "parameter_set", "input", "output", "type", "fn", "const",
     "let", "for", "in", "if", "else", "return",
 })
 REQUIRED_METADATA = ("kind", "parameter_set")
@@ -57,14 +68,11 @@ class FunctionSig:
 
 @dataclass(frozen=True)
 class CheckedAlgorithm:
-    """A type-checked algorithm, ready to execute or lower to IR."""
+    """One type-checked algorithm of a module."""
 
     ast: Algorithm
-    types: dict[Node, Type]
     input_types: dict[str, Type]
-    output_name: str
-    output_type: Type
-    functions: dict[str, FunctionSig]
+    outputs: tuple[tuple[str, Type], ...]
 
     @property
     def name(self) -> str:
@@ -78,11 +86,41 @@ class CheckedAlgorithm:
     def parameter_set(self) -> str:
         return self.ast.parameter_set or ""
 
+    @property
+    def result_type(self) -> Type:
+        """What the final ``return`` produces: the output type, or a tuple of them."""
+        if len(self.outputs) == 1:
+            return self.outputs[0][1]
+        return TupleT(tuple(t for _, t in self.outputs))
+
+
+@dataclass(frozen=True)
+class CheckedModule:
+    """A type-checked source file, ready to execute or lower to IR."""
+
+    ast: Module
+    types: dict[Node, Type]
+    call_targets: dict[Call, FnDef]
+    algorithms: dict[str, CheckedAlgorithm]
+
+    def algorithm(self, name: str | None = None) -> CheckedAlgorithm:
+        """The algorithm called ``name``; the name may be omitted when there is only one."""
+        if name is None:
+            if len(self.algorithms) == 1:
+                return next(iter(self.algorithms.values()))
+            raise CompileError("This program has several algorithms; choose one of: "
+                               + ", ".join(self.algorithms))
+        try:
+            return self.algorithms[name]
+        except KeyError:
+            raise CompileError(f"No algorithm named {name!r}; choose one of: "
+                               + ", ".join(self.algorithms)) from None
+
 
 @dataclass
 class _VarInfo:
     type: Type
-    role: str           # "input", "output", "variable", "parameter", "loop variable"
+    role: str           # "input", "output", "variable", "parameter", "loop variable", "constant"
 
     @property
     def mutable(self) -> bool:
@@ -106,21 +144,6 @@ class _Scope:
         return _Scope(self)
 
 
-def _const_int(expr: Expr) -> int | None:
-    """Value of a compile-time constant integer expression, else ``None``."""
-    if isinstance(expr, IntLit):
-        return expr.value
-    if isinstance(expr, UnOp) and expr.op is UnOpKind.NEG:
-        inner = _const_int(expr.operand)
-        return None if inner is None else -inner
-    if isinstance(expr, BinOp) and expr.op in (BinOpKind.ADD, BinOpKind.SUB, BinOpKind.MUL):
-        left, right = _const_int(expr.left), _const_int(expr.right)
-        if left is None or right is None:
-            return None
-        return {BinOpKind.ADD: left + right, BinOpKind.SUB: left - right, BinOpKind.MUL: left * right}[expr.op]
-    return None
-
-
 def _needs_context(expr: Expr) -> bool:
     """Expressions whose type comes from their surroundings (``1``, ``[...]``, ``split(...)``)."""
     if isinstance(expr, IntLit):
@@ -128,58 +151,101 @@ def _needs_context(expr: Expr) -> bool:
     if isinstance(expr, SeqLit):
         return True
     if isinstance(expr, Call):
-        return expr.func == "split"
+        return expr.func in ("split", "split_le", "zero")
     if isinstance(expr, UnOp):
         return _needs_context(expr.operand)
     return False
 
 
 class _Checker:
-    def __init__(self, algorithm: Algorithm):
-        self.alg = algorithm
+    def __init__(self, module: Module):
+        self.module = module
         self.types: dict[Node, Type] = {}
+        self.call_targets: dict[Call, FnDef] = {}
         self.aliases: dict[str, Type] = {}
-        self.functions: dict[str, FunctionSig] = {}
-        self.declared_functions = {fn.name for fn in algorithm.functions}
+        self.functions: dict[str, tuple[FnDef, FunctionSig]] = {}
+        # Every function name visible somewhere, to tell "defined later" apart from "a primitive".
+        self.declared_functions = {item.name for item in module.items if isinstance(item, FnDef)}
+        self.const_values: dict[str, int] = {}
+        self.module_scope = _Scope()
 
     # ------------------------------------------------------------ program --
 
-    def check(self) -> CheckedAlgorithm:
-        alg = self.alg
-        self._check_metadata()
-        for alias in alg.type_aliases:
-            self._check_name(alias.name, alias, "type")
-            if alias.name in BUILTIN_TYPES or alias.name in self.aliases:
-                raise _error(f"Type {alias.name!r} is already defined", alias)
-            self.aliases[alias.name] = self._resolve(alias.type)
+    def check(self) -> CheckedModule:
+        algorithms: dict[str, CheckedAlgorithm] = {}
+        for item in self.module.items:
+            if isinstance(item, TypeAlias):
+                self._define_alias(item)
+            elif isinstance(item, ConstDecl):
+                self._check_const(item)
+            elif isinstance(item, FnDef):
+                self._check_function(item)
+            elif isinstance(item, Algorithm):
+                if item.name in algorithms:
+                    raise _error(f"Algorithm {item.name!r} is already defined", item)
+                algorithms[item.name] = self._check_algorithm(item)
+        if not algorithms:
+            raise _error("A program needs at least one algorithm", self.module)
+        return CheckedModule(self.module, self.types, self.call_targets, algorithms)
 
-        top = _Scope()
-        input_types: dict[str, Type] = {}
-        for param in alg.inputs:
-            input_types[param.name] = self._declare(top, param, self._io_type(param, "input"), "input")
+    def _define_alias(self, alias: TypeAlias) -> None:
+        self._check_name(alias.name, alias, "type")
+        if alias.name in BUILTIN_TYPES or alias.name in self.aliases:
+            raise _error(f"Type {alias.name!r} is already defined", alias)
+        self.aliases[alias.name] = self._resolve(alias.type)
 
-        if len(alg.outputs) != 1:
-            raise _error("CryptoDSL supports exactly one declared output", alg)
-        output = alg.outputs[0]
-        output_type = self._declare(top, output, self._io_type(output, "output"), "output")
+    def _check_const(self, const: ConstDecl) -> None:
+        declared = self._resolve(const.declared_type) if const.declared_type is not None else None
+        value_type = self._infer(const.value, self.module_scope, declared)
+        if declared is not None:
+            self._check_assignable(value_type, declared, const.value, f"The constant {const.name!r}")
+        const_type = declared or value_type
+        self._reject_tuple(const_type, const.value, "A constant")
+        self._declare(self.module_scope, const.name, const, const_type, "constant")
+        value = self._const_int(const.value)
+        if value is not None and is_numeric(const_type):
+            self.const_values[const.name] = value
 
-        for fn in alg.functions:
-            self._check_function(fn)
+    def _check_algorithm(self, alg: Algorithm) -> CheckedAlgorithm:
+        # Algorithm-local types and functions are visible only inside this algorithm.
+        saved = dict(self.aliases), dict(self.functions), set(self.declared_functions)
+        self.declared_functions |= {fn.name for fn in alg.functions}
+        try:
+            self._check_metadata(alg)
+            for alias in alg.type_aliases:
+                self._define_alias(alias)
 
-        self._check_body(alg.body, top, output_type, f"Algorithm {alg.name!r}", alg)
-        return CheckedAlgorithm(alg, self.types, input_types, output.name, output_type, dict(self.functions))
+            scope = self.module_scope.child()
+            input_types: dict[str, Type] = {}
+            for param in alg.inputs:
+                input_types[param.name] = self._declare(
+                    scope, param.name, param, self._io_type(param, "input"), "input")
+            if not alg.outputs:
+                raise _error(f"Algorithm {alg.name!r} needs at least one output", alg)
+            outputs = tuple(
+                (param.name, self._declare(scope, param.name, param, self._io_type(param, "output"), "output"))
+                for param in alg.outputs
+            )
 
-    def _check_metadata(self) -> None:
+            for fn in alg.functions:
+                self._check_function(fn)
+
+            checked = CheckedAlgorithm(alg, input_types, outputs)
+            self._check_body(alg.body, scope, checked.result_type, f"Algorithm {alg.name!r}", alg)
+            return checked
+        finally:
+            self.aliases, self.functions, self.declared_functions = saved
+
+    def _check_metadata(self, alg: Algorithm) -> None:
         seen: set[str] = set()
-        for entry in self.alg.metadata:
+        for entry in alg.metadata:
             if entry.key in seen:
                 raise _error(f"{entry.key!r} may be declared only once", entry)
             if not entry.value:
                 raise _error(f"{entry.key!r} must not be empty", entry)
             seen.add(entry.key)
-        missing = [key for key in REQUIRED_METADATA if key not in seen]
-        if missing:
-            raise _error("Each algorithm needs 'kind' and 'parameter_set' declarations", self.alg)
+        if any(key not in seen for key in REQUIRED_METADATA):
+            raise _error("Each algorithm needs 'kind' and 'parameter_set' declarations", alg)
 
     def _io_type(self, param: Param, role: str) -> Type:
         t = self._resolve(param.type)
@@ -192,29 +258,41 @@ class _Checker:
         self._check_name(fn.name, fn, "function")
         if fn.name in BUILTIN_FUNCTIONS or fn.name in self.functions:
             raise _error(f"Function {fn.name!r} is already defined", fn)
-        scope = _Scope()
-        params = tuple((p.name, self._declare(scope, p, self._resolve(p.type), "parameter")) for p in fn.params)
-        result = self._resolve(fn.return_type)
+        # A function sees module constants and its own parameters, nothing else.
+        scope = self.module_scope.child()
+        params = tuple(
+            (p.name, self._declare(scope, p.name, p, self._resolve(p.type), "parameter")) for p in fn.params
+        )
+        result = self._resolve(fn.return_type, allow_tuple=True)
         self._check_body(fn.body, scope, result, f"Function {fn.name!r}", fn)
         # Registered only after its body is checked, so a function cannot call itself.
-        self.functions[fn.name] = FunctionSig(params, result)
+        self.functions[fn.name] = (fn, FunctionSig(params, result))
 
     # -------------------------------------------------------------- types --
 
-    def _resolve(self, type_expr: TypeExpr) -> Type:
+    def _resolve(self, type_expr: TypeExpr, allow_tuple: bool = False) -> Type:
         if isinstance(type_expr, NamedType):
             if type_expr.name in self.aliases:
                 return self.aliases[type_expr.name]
             if type_expr.name in BUILTIN_TYPES:
                 return BUILTIN_TYPES[type_expr.name]
             raise _error(f"Unknown type {type_expr.name!r}", type_expr)
+        if isinstance(type_expr, TupleType):
+            if not allow_tuple:
+                raise _error("Tuple types are only allowed as a function's return type", type_expr)
+            return TupleT(tuple(self._resolve(elem) for elem in type_expr.elems))
         assert isinstance(type_expr, SeqType)
+        length = type_expr.length
+        if isinstance(length, str):
+            if length not in self.const_values:
+                raise _error(f"The size {length!r} must be an integer constant", type_expr)
+            length = self.const_values[length]
         elem = BIT if type_expr.elem is None else self._resolve(type_expr.elem)
-        if type_expr.length <= 0:
+        if length <= 0:
             raise _error("Sequence length must be positive", type_expr)
         if bit_size(elem) is None:
             raise _error(f"Sequence elements must have a fixed size, not {elem}", type_expr)
-        return SeqT(type_expr.length, elem)
+        return SeqT(length, elem)
 
     def _check_assignable(self, src: Type, dst: Type, node: Node, what: str) -> None:
         if unify(src, dst) == dst:
@@ -224,14 +302,36 @@ class _Checker:
             return
         raise _error(f"{what} expects {dst}, got {src}", node)
 
+    def _reject_tuple(self, t: Type, node: Node, what: str) -> None:
+        if isinstance(t, TupleT):
+            raise _error(f"{what} cannot hold several values {t}; unpack them with let (a, b) = ...", node)
+
+    def _const_int(self, expr: Expr) -> int | None:
+        """Value of a compile-time constant integer expression, else ``None``."""
+        if isinstance(expr, IntLit):
+            return expr.value
+        if isinstance(expr, Var):
+            return self.const_values.get(expr.name)
+        if isinstance(expr, UnOp) and expr.op is UnOpKind.NEG:
+            inner = self._const_int(expr.operand)
+            return None if inner is None else -inner
+        if isinstance(expr, BinOp) and expr.op in (BinOpKind.ADD, BinOpKind.SUB, BinOpKind.MUL, BinOpKind.DIV):
+            left, right = self._const_int(expr.left), self._const_int(expr.right)
+            if left is None or right is None or (expr.op is BinOpKind.DIV and right == 0):
+                return None
+            return {
+                BinOpKind.ADD: lambda: left + right, BinOpKind.SUB: lambda: left - right,
+                BinOpKind.MUL: lambda: left * right, BinOpKind.DIV: lambda: left // right,
+            }[expr.op]()
+        return None
+
     # --------------------------------------------------------- statements --
 
     def _check_name(self, name: str, node: Node, what: str) -> None:
         if name in RESERVED_WORDS:
             raise _error(f"{name!r} is a reserved word and cannot be used as a {what} name", node)
 
-    def _declare(self, scope: _Scope, node: Node, t: Type, role: str) -> Type:
-        name = node.name if not isinstance(node, For) else node.var
+    def _declare(self, scope: _Scope, name: str, node: Node, t: Type, role: str) -> Type:
         self._check_name(name, node, role)
         if scope.lookup(name) is not None:
             raise _error(f"Duplicate declaration for {name!r}", node)
@@ -244,8 +344,19 @@ class _Checker:
             raise _error(f"{owner} must end with a return statement", node)
         for stmt in body[:-1]:
             self._check_stmt(stmt, scope)
-        ret = body[-1]
-        self._check_assignable(self._infer(ret.value, scope, result), result, ret, "The return value")
+        self._check_return(body[-1], scope, result)
+
+    def _check_return(self, ret: Return, scope: _Scope, result: Type) -> None:
+        values = ret.values
+        if isinstance(result, TupleT) and len(values) > 1:
+            if len(values) != len(result.elems):
+                raise _error(f"Expected {len(result.elems)} return values, got {len(values)}", ret)
+            for value, elem in zip(values, result.elems):
+                self._check_assignable(self._infer(value, scope, elem), elem, value, "The return value")
+        elif len(values) == 1:
+            self._check_assignable(self._infer(values[0], scope, result), result, ret, "The return value")
+        else:
+            raise _error(f"Expected 1 return value, got {len(values)}", ret)
         self.types[ret] = result
 
     def _check_block(self, body: tuple[Stmt, ...], scope: _Scope) -> None:
@@ -259,7 +370,19 @@ class _Checker:
             value_type = self._infer(stmt.value, scope, declared)
             if declared is not None:
                 self._check_assignable(value_type, declared, stmt.value, f"The declaration of {stmt.name!r}")
-            self._declare(scope, stmt, declared or value_type, "variable")
+            self._reject_tuple(value_type, stmt.value, f"The variable {stmt.name!r}")
+            self._declare(scope, stmt.name, stmt, declared or value_type, "variable")
+
+        elif isinstance(stmt, LetTuple):
+            t = self._infer(stmt.value, scope)
+            if not isinstance(t, TupleT):
+                raise _error(f"let ({', '.join(stmt.names)}) needs a function call that returns "
+                             f"several values, got {t}", stmt.value)
+            if len(t.elems) != len(stmt.names):
+                raise _error(f"Cannot unpack {len(t.elems)} values into {len(stmt.names)} names", stmt)
+            for name, elem in zip(stmt.names, t.elems):
+                self._declare(scope, name, stmt, elem, "variable")
+            self.types[stmt] = t
 
         elif isinstance(stmt, Assign):
             root = stmt.target
@@ -279,11 +402,11 @@ class _Checker:
 
         elif isinstance(stmt, For):
             for bound in (stmt.start, stmt.end):
-                if _const_int(bound) is None:
+                if self._const_int(bound) is None:
                     raise _error("Loop bounds must be constant integers", bound)
                 self._infer(bound, scope)
             body_scope = scope.child()
-            self._declare(body_scope, stmt, INTEGER, "loop variable")
+            self._declare(body_scope, stmt.var, stmt, INTEGER, "loop variable")
             self._check_block(stmt.body, body_scope)
 
         elif isinstance(stmt, If):
@@ -352,36 +475,56 @@ class _Checker:
 
         if isinstance(expr, Index):
             target = self._infer(expr.target, scope)
-            index = self._infer(expr.index, scope)
-            if not is_numeric(index):
-                raise _error(f"An index must be a number, got {index}", expr.index)
+            self._check_index_type(self._infer(expr.index, scope), expr.index)
             if target == BYTES:
                 return BYTE
             if not isinstance(target, SeqT):
                 raise _error(f"Cannot index a value of type {target}", expr)
-            position = _const_int(expr.index)
+            position = self._const_int(expr.index)
             if position is not None and not 0 <= position < target.length:
                 raise _error(f"Index {position} is out of range for {target}", expr.index)
             return target.elem
 
         if isinstance(expr, Slice):
             target = self._infer(expr.target, scope)
-            start, end = _const_int(expr.start), _const_int(expr.end)
+            start, end = self._const_int(expr.start), self._const_int(expr.end)
             if start is None or end is None:
-                raise _error("Slice bounds must be constant integers", expr)
+                raise _error("Slice bounds must be constant integers; "
+                             "use x[start +: length] when the start varies", expr)
             self._infer(expr.start, scope)
             self._infer(expr.end, scope)
-            if target == BYTES:
-                elem, length = BYTE, None
-            elif isinstance(target, SeqT):
-                elem, length = target.elem, target.length
-            else:
-                raise _error(f"Cannot slice a value of type {target}", expr)
+            elem, length = self._slice_parts(target, expr)
             if not 0 <= start < end or (length is not None and end > length):
                 raise _error(f"Slice [{start} .. {end}] is out of range for {target}", expr)
             return SeqT(end - start, elem)
 
+        if isinstance(expr, SliceFrom):
+            target = self._infer(expr.target, scope)
+            self._check_index_type(self._infer(expr.start, scope), expr.start)
+            self._infer(expr.length, scope)
+            count = self._const_int(expr.length)
+            if count is None or count <= 0:
+                raise _error("The length in x[start +: length] must be a positive integer constant", expr.length)
+            elem, length = self._slice_parts(target, expr)
+            start = self._const_int(expr.start)
+            if length is not None and (count > length or (start is not None and not 0 <= start <= length - count)):
+                raise _error(f"Slice [{start if start is not None else '?'} +: {count}] is out of range "
+                             f"for {target}", expr)
+            return SeqT(count, elem)
+
         raise _error(f"Unsupported expression {type(expr).__name__}", expr)  # pragma: no cover
+
+    def _check_index_type(self, t: Type, node: Node) -> None:
+        if not is_numeric(t):
+            raise _error(f"An index must be a number, got {t}", node)
+
+    def _slice_parts(self, target: Type, node: Node) -> tuple[Type, int | None]:
+        """Element type and (if known) length of something being sliced."""
+        if target == BYTES:
+            return BYTE, None
+        if isinstance(target, SeqT):
+            return target.elem, target.length
+        raise _error(f"Cannot slice a value of type {target}", node)
 
     def _infer_seq_lit(self, expr: SeqLit, scope: _Scope, expected: Type | None) -> Type:
         if not expr.items:
@@ -462,50 +605,102 @@ class _Checker:
             raise _error(f"'{symbol}' compares numbers, got {common}", expr)
         return BIT
 
+    # -------------------------------------------------------------- calls --
+
+    def _expect_args(self, expr: Call, count: int) -> None:
+        if len(expr.args) != count:
+            raise _error(f"{expr.func} expects {count} argument(s), got {len(expr.args)}", expr)
+
     def _infer_call(self, expr: Call, scope: _Scope, expected: Type | None) -> Type:
         name, args = expr.func, expr.args
 
-        if name == "join":
-            if len(args) != 1:
-                raise _error("join expects 1 argument", expr)
+        if name in ("join", "join_le"):
+            self._expect_args(expr, 1)
             t = self._infer(args[0], scope)
             if not (isinstance(t, SeqT) and isinstance(t.elem, SeqT)) or bit_size(t) is None:
-                raise _error(f"join expects a sequence of fixed-size sequences such as [4][8], got {t}", expr)
+                raise _error(f"{name} expects a sequence of fixed-size sequences such as [4][8], got {t}", expr)
             return SeqT(t.length * t.elem.length, t.elem.elem)
 
-        if name == "split":
-            if len(args) != 1:
-                raise _error("split expects 1 argument", expr)
+        if name in ("split", "split_le"):
+            self._expect_args(expr, 1)
             if not (isinstance(expected, SeqT) and isinstance(expected.elem, SeqT)):
-                raise _error("split needs a known result type; use it where one is declared, "
-                             "e.g. let w: [4][32] = split(x)", expr)
+                raise _error(f"{name} needs a known result type; use it where one is declared, "
+                             f"e.g. let w: [4][32] = {name}(x)", expr)
             flat = SeqT(expected.length * expected.elem.length, expected.elem.elem)
             t = self._infer(args[0], scope, flat)
+            if t == BYTES and name == "split_le":
+                raise _error("split_le needs a fixed-size argument; convert Bytes first, "
+                             "e.g. let b: [32][8] = m", expr)
             if t != BYTES and unify(t, flat) != flat:
-                raise _error(f"split cannot turn {t} into {expected}", expr)
+                raise _error(f"{name} cannot turn {t} into {expected}", expr)
             return expected
 
+        if name == "zero":
+            self._expect_args(expr, 0)
+            if expected is None or bit_size(expected) is None:
+                raise _error("zero() needs a known fixed-size type; use it where one is declared, "
+                             "e.g. let p: [256][16] = zero()", expr)
+            return expected
+
+        if name == "reverse":
+            self._expect_args(expr, 1)
+            t = self._infer(args[0], scope, expected)
+            if not isinstance(t, SeqT):
+                raise _error(f"reverse expects a sequence, got {t}", expr)
+            return t
+
         if name in self.functions:
-            sig = self.functions[name]
+            fn, sig = self.functions[name]
             if len(args) != len(sig.params):
                 raise _error(f"Function {name!r} expects {len(sig.params)} argument(s), got {len(args)}", expr)
             for arg, (param_name, param_type) in zip(args, sig.params):
                 arg_type = self._infer(arg, scope, param_type)
                 self._check_assignable(arg_type, param_type, arg, f"Parameter {param_name!r} of {name!r}")
+            self.call_targets[expr] = fn
             return sig.result
 
         if name in self.declared_functions:
             raise _error(f"Function {name!r} is used before it is defined; a function can only call "
                          "functions defined above it", expr)
 
-        # Anything else is a primitive (for example sha3_256) resolved by the runtime registry.
-        for position, arg in enumerate(args, start=1):
-            t = self._infer(arg, scope)
+        return self._infer_primitive(expr, scope)
+
+    def _infer_primitive(self, expr: Call, scope: _Scope) -> Type:
+        """Primitives are implemented by the runtime registry (e.g. hashlib)."""
+        name, args = expr.func, expr.args
+
+        def bytes_arg(position: int) -> None:
+            t = self._infer(args[position], scope)
             if not is_bytes_like(t):
-                raise _error(f"Argument {position} of primitive {name!r} must be Bytes or [n][8], got {t}", arg)
+                raise _error(f"Argument {position + 1} of primitive {name!r} must be Bytes or [n][8], got {t}",
+                             args[position])
+
+        if name in FIXED_DIGESTS:
+            self._expect_args(expr, 1)
+            bytes_arg(0)
+            return SeqT(FIXED_DIGESTS[name], BYTE)
+
+        if name in XOFS:
+            self._expect_args(expr, 2)
+            bytes_arg(0)
+            length_type = self._infer(args[1], scope)
+            if not is_numeric(length_type):
+                raise _error(f"The output length of {name!r} must be a number, got {length_type}", args[1])
+            length = self._const_int(args[1])
+            if length is None:
+                return BYTES                    # length known only at run time
+            if length <= 0:
+                raise _error(f"The output length of {name!r} must be positive", args[1])
+            return SeqT(length, BYTE)
+
+        for position, arg in enumerate(args):
+            t = self._infer(arg, scope)
+            if not (is_bytes_like(t) or is_numeric(t)):
+                raise _error(f"Argument {position + 1} of primitive {name!r} must be Bytes, [n][8] "
+                             f"or a number, got {t}", arg)
         return BYTES
 
 
-def check(algorithm: Algorithm) -> CheckedAlgorithm:
-    """Run the semantic checks on a parsed algorithm."""
-    return _Checker(algorithm).check()
+def check(module: Module) -> CheckedModule:
+    """Run the semantic checks on a parsed module."""
+    return _Checker(module).check()

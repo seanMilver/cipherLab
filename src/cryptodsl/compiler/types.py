@@ -51,6 +51,20 @@ class IntegerType(Type):
         return "Integer"
 
 
+@dataclass(frozen=True)
+class TupleT(Type):
+    """Several values returned together, e.g. ``return ek, dk``.
+
+    Tuples only appear as function results and are unpacked straight away
+    with ``let (a, b) = ...``; they cannot be stored or operated on.
+    """
+
+    elems: tuple[Type, ...]
+
+    def __str__(self) -> str:
+        return "(" + ", ".join(str(elem) for elem in self.elems) + ")"
+
+
 BIT = BitType()
 BYTES = BytesType()
 INTEGER = IntegerType()

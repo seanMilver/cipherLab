@@ -23,27 +23,46 @@ lowering) reads types from that table instead of recomputing them.
 
 ## Program structure
 
-One algorithm per file. Declarations come first, then statements; the algorithm ends with `return`.
+A file is a *module*: constants, type aliases and functions shared by one or more algorithms
+(for example ML-KEM's `KeyGen`, `Encaps` and `Decaps`). Each item can only use what is defined
+above it.
 
 ```
-algorithm Name {
-  kind = "hash"                    # required, once
-  parameter_set = "SHA3-256"       # required, once
+const Q = 3329                     # module constants
+const N = 256
+type Poly = [N][16]                # a constant can size a type
 
-  type Word = [32]                 # type aliases
-  input message: Bytes             # one or more inputs (read-only)
-  output digest: Bytes             # exactly one output
+fn g(seed: [32][8]) -> ([32][8], [32][8]) {   # a function can return several values
+  let h = sha3_512(seed)
+  return h[0 .. 32], h[32 .. 64]
+}
 
-  fn helper(x: Word) -> Word {     # functions
-    return x <<< 3
-  }
+algorithm KeyGen {
+  kind = "kem"                     # required, once
+  parameter_set = "ML-KEM-768"     # required, once
 
-  let d = sha3_256(message)        # statements
-  return d                         # must be last
+  type Word = [32]                 # algorithm-local type aliases and functions
+  input d: [32][8]                 # one or more inputs (read-only)
+  output ek: [32][8]               # one or more outputs
+  output dk: [32][8]
+
+  let (rho, sigma) = g(d)          # unpack several values
+  return rho, sigma                # one value per output, must be last
 }
 ```
 
-Comments start with `#` or `//`. Statements need no separator.
+Inside an algorithm, declarations (`kind`, `parameter_set`, `type`, `input`, `output`, `fn`) come
+first, then statements. Comments start with `#` or `//`. Statements need no separator.
+
+When a file has several algorithms, choose one with `execute(module, inputs, algorithm="KeyGen")` or
+`cryptodsl run file.cdsl --algorithm KeyGen`.
+
+## Constants
+
+`const NAME = expr` or `const NAME: T = expr` at module level. Constants are read-only and visible to
+every function and algorithm defined after them. An integer constant whose value is known at compile
+time can be used as a sequence size (`[N][16]`), a loop bound and a slice bound. A constant can also be a
+table: `const ZETAS: [128][16] = [1, 1729, …]`.
 
 ## Types
 
@@ -54,6 +73,7 @@ Comments start with `#` or `//`. Statements need no separator.
 | `[k]T`             | k values of type T, e.g. `[16][8]`, `[4]Word` | `tuple`     |
 | `Bytes`            | a byte string of any length                | `bytes`        |
 | `Integer`          | an unbounded integer (literals, loop counters) | `int`      |
+| `(T1, T2, …)`      | several values; only as a function's return type | `tuple`  |
 | `u8` … `u128`      | aliases for `[8]` … `[128]`                |                |
 
 Words are big-endian: bit 0 of a word is its most significant bit, and when a value is turned into
@@ -100,6 +120,7 @@ From lowest to highest precedence; all binary operators are left-associative, co
 | `*` `/` `%`                     | as `+`                                     | same       |
 | `~x` `-x`                       | bitwise type / numeric type                | same       |
 | `f(…)` `x[i]` `x[a .. b]`       | call, index, slice (end exclusive, constant bounds) |   |
+| `x[s +: n]`                     | `n` elements starting at `s`; `s` may vary, `n` is constant | `[n]T` |
 
 Comparisons bind loosest, so `x & 1 == 0` means `(x & 1) == 0`.
 
@@ -108,10 +129,11 @@ Comparisons bind loosest, so `x & 1 == 0` means `(x & 1) == 0`.
 | Statement                         | Rules                                                          |
 |-----------------------------------|----------------------------------------------------------------|
 | `let x = e` / `let x: T = e`      | declares a variable; no redeclaring a visible name             |
+| `let (a, b) = f(…)`               | unpacks a function's several return values                     |
 | `x = e`, `s[i] = e`, `m[i][j] = e`| target must be a `let` variable or a function parameter        |
 | `for i in a .. b { … }`           | `a`, `b` constant; `b` exclusive; `i` is a read-only `Integer` |
 | `if cond { … } else { … }`        | `cond` must be a `Bit`                                         |
-| `return e`                        | only as the last statement of an algorithm or function        |
+| `return e` / `return e1, e2`      | only as the last statement of an algorithm or function; one value per output |
 
 Blocks (`{ … }`) open a new scope: names declared inside are not visible after the block.
 
@@ -121,24 +143,50 @@ Blocks (`{ … }`) open a new scope: names declared inside are not visible after
 fn name(p1: T1, p2: T2) -> R { statements; return e }
 ```
 
-A function sees only its own parameters (no algorithm variables), can call only functions defined
-above it (so no recursion), and must end with `return`.
+```
+fn name(p1: T1, p2: T2) -> (R1, R2) { statements; return e1, e2 }
+```
+
+A function sees its own parameters and module constants (no algorithm inputs or variables), can call
+only functions defined above it (so no recursion), and must end with `return`. Module-level
+functions are shared by all algorithms; functions declared inside an algorithm are visible only there.
 
 ## Built-in functions
 
-| Function   | Type                                   | Notes                                              |
-|------------|----------------------------------------|----------------------------------------------------|
-| `join(x)`  | `[k][m]T -> [k*m]T`                    | e.g. `[4][8] -> [32]`                              |
-| `split(x)` | `[k*m]T -> [k][m]T`                    | result type comes from context: `let w: [4][32] = split(x)`; also accepts `Bytes` (length checked at run time) |
+Words and byte strings are big-endian; the `_le` variants put element 0 in the *least* significant
+position, as FIPS 203/204 do when packing bits and bytes.
+
+| Function      | Type                     | Notes                                              |
+|---------------|--------------------------|----------------------------------------------------|
+| `join(x)`     | `[k][m]T -> [k*m]T`      | element 0 most significant, e.g. `[4][8] -> [32]`  |
+| `split(x)`    | `[k*m]T -> [k][m]T`      | inverse of `join`; result type from context: `let w: [4][32] = split(x)`; also accepts `Bytes` (length checked at run time) |
+| `join_le(x)`  | `[k][m]T -> [k*m]T`      | element 0 least significant: `join_le(h"11223344") == 0x44332211` |
+| `split_le(x)` | `[k*m]T -> [k][m]T`      | inverse of `join_le`; result type from context     |
+| `reverse(x)`  | `[k]T -> [k]T`           | reverses the elements (on a word: its bits)        |
+| `zero()`      | `T`                      | all-zero value of the type the context declares: `let p: [256][16] = zero()` |
+
+For example, FIPS 203's ByteEncode₁₂ of `parts: [256][12]` is `split_le(join_le(parts))`.
 
 ## Primitives
 
-Any other call (e.g. `sha3_256(m)`) is a cryptographic primitive supplied by the runtime registry
-(`DEFAULT_PRIMITIVES`, or the `primitives` argument of `execute`). Arguments must be `Bytes` or
-`[n][8]`; the result is `Bytes`. Built in: `sha3_256`.
+A call to a name that is neither a function nor a built-in is a cryptographic primitive, supplied by
+the runtime registry (`DEFAULT_PRIMITIVES`, or the `primitives` argument of `execute`).
+
+| Primitive          | Arguments                  | Result                                             |
+|--------------------|----------------------------|----------------------------------------------------|
+| `sha3_256(m)`      | `Bytes` or `[n][8]`        | `[32][8]`                                          |
+| `sha3_512(m)`      | `Bytes` or `[n][8]`        | `[64][8]`                                          |
+| `shake128(m, len)` | bytes, output length       | `[len][8]` if `len` is a constant, else `Bytes`    |
+| `shake256(m, len)` | bytes, output length       | as `shake128`                                      |
+| anything else      | bytes or numbers           | `Bytes`                                            |
+
+Because SHAKE output is a stream, asking for more bytes later returns the same prefix, so a
+rejection-sampling loop can request a longer output when it runs short.
 
 ## Examples
 
 * [`examples/hello_crypto/sha3_digest.cdsl`](../examples/hello_crypto/sha3_digest.cdsl): a primitive call.
 * [`examples/chacha20/chacha20_block.cdsl`](../examples/chacha20/chacha20_block.cdsl): the ChaCha20 block
   function written in the DSL, checked against RFC 8439 in `tests/reference/test_chacha20_vectors.py`.
+* `tests/unit/test_language_features.py`: FIPS 203 ByteEncode₁₂/ByteDecode₁₂ and SampleNTT parsing written
+  in the DSL and checked against the FIPS 203 pseudocode.

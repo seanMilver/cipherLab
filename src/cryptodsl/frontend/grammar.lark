@@ -8,9 +8,18 @@
 // shift/reduce conflict or overlapping terminals fail the tests instead of
 // being resolved silently.
 
-start: algorithm
+// A file is a module: shared constants, type aliases and functions, plus one
+// or more algorithms (e.g. KeyGen, Encaps, Decaps) that can use them.
+start: module_item*
 
-// Declarations come first, then statements. Statements are not separated by
+?module_item: const_decl
+            | type_alias
+            | fn_def
+            | algorithm
+
+const_decl: "const" NAME [":" type] "=" expr
+
+// Inside an algorithm, declarations come first, then statements. Statements are not separated by
 // `;` or newlines, so each one must start with a keyword or a NAME. The first
 // statement may not be an assignment (nothing is assignable before the first
 // `let`), so `input x: [32]` followed by `y = ...` cannot be misread as the
@@ -23,6 +32,7 @@ algorithm: "algorithm" NAME "{" decl* (first_stmt stmt*)? "}"
      | fn_def
 
 ?first_stmt: let_stmt
+           | let_tuple
            | for_stmt
            | if_stmt
            | return_stmt
@@ -42,20 +52,27 @@ param: NAME ":" type
 // [32]      a 32-bit word
 // [16][8]   16 bytes
 // [4][32]   four 32-bit words
+// [N][16]   a size can be an integer constant
+// ([32][8], [64][8])  a tuple, only as a function's return type
 // Bytes, Bit, u8, u32, ... and user aliases are NAMEs resolved by the checker.
-?type: NAME                    -> named_type
-     | "[" INT "]" type?       -> seq_type
+?type: NAME                              -> named_type
+     | "[" seq_size "]" type?            -> seq_type
+     | "(" type ("," type)+ ")"          -> tuple_type
+?seq_size: INT | NAME
 
 // ---------- statements ----------
 block: "{" stmt* "}"
 
 ?stmt: let_stmt
+     | let_tuple
      | assign_stmt
      | for_stmt
      | if_stmt
      | return_stmt
 
 let_stmt: "let" NAME [":" type] "=" expr
+// Unpacks a tuple returned by a function: let (rho, sigma) = g(d)
+let_tuple: "let" "(" NAME ("," NAME)+ ")" "=" expr
 // A target is a variable, optionally indexed: x = ..., s[i] = ..., m[i][j] = ...
 // It has its own rule (not `postfix`) so that a statement can never start
 // with `[` or `(`, which would be ambiguous with indexing or calling the
@@ -65,7 +82,8 @@ assign_stmt: lvalue "=" expr
        | lvalue "[" expr "]"                   -> index
 for_stmt: "for" NAME "in" expr ".." expr block
 if_stmt: "if" expr block ["else" block]
-return_stmt: "return" expr
+// Several values for several outputs (or a tuple-returning function).
+return_stmt: "return" expr ("," expr)*
 
 // ---------- expressions, lowest -> highest precedence ----------
 // Each level is left-recursive, which makes the operators left-associative.
@@ -87,6 +105,8 @@ return_stmt: "return" expr
         | NAME "(" [expr ("," expr)*] ")"      -> call
         | postfix "[" expr "]"                 -> index
         | postfix "[" expr ".." expr "]"       -> slice
+        // x[start +: length]: `length` elements from a start that may vary
+        | postfix "[" expr "+:" expr "]"       -> slice_from
 
 ?atom: HEX_NUMBER                              -> hex_lit
      | BIN_NUMBER                              -> bin_lit

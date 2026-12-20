@@ -29,8 +29,9 @@ def _parse_hex_inputs(items: list[str]) -> dict[str, bytes]:
 
 def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
-        algorithm = compile_source(args.source.read_text(encoding="utf-8"))
-        output = execute(algorithm, _parse_hex_inputs(args.input_hex))
+        module = compile_source(args.source.read_text(encoding="utf-8"))
+        algorithm = module.algorithm(args.algorithm)
+        outputs = execute(module, _parse_hex_inputs(args.input_hex), algorithm=algorithm.name)
     except (OSError, ParseError, CompileError, ExecutionError) as exc:
         parser.exit(2, f"cryptodsl: error: {exc}\n")
 
@@ -38,8 +39,7 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         "algorithm": algorithm.name,
         "kind": algorithm.kind,
         "parameter_set": algorithm.parameter_set,
-        "output_hex": output.hex(),
-        "output_bytes": len(output),
+        "outputs": {name: {"hex": value.hex(), "bytes": len(value)} for name, value in outputs.items()},
     }, indent=2))
     return 0
 
@@ -51,6 +51,8 @@ def main(argv: list[str] | None = None) -> int:
 
     run = subcommands.add_parser("run", help="compile and execute a .cdsl program")
     run.add_argument("source", type=Path, help="path to a .cdsl source file")
+    run.add_argument("--algorithm", metavar="NAME",
+                     help="which algorithm to run when the file defines several")
     run.add_argument("--input-hex", action="append", default=[], metavar="NAME=HEX",
                      help="provide a byte input as hexadecimal; repeat for multiple inputs")
 

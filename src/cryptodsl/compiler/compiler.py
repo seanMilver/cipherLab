@@ -8,13 +8,13 @@ from __future__ import annotations
 
 from cryptodsl.frontend.parser import parse
 
-from .checker import CheckedAlgorithm, CompileError, check
+from .checker import CheckedAlgorithm, CheckedModule, CompileError, check
 
-__all__ = ["CheckedAlgorithm", "CompileError", "compile_source"]
+__all__ = ["CheckedAlgorithm", "CheckedModule", "CompileError", "compile_source"]
 
 
-def compile_source(source: str) -> CheckedAlgorithm:
-    """Parse and semantically check one CryptoDSL program.
+def compile_source(source: str) -> CheckedModule:
+    """Parse and semantically check one CryptoDSL source file.
 
     Raises :class:`~cryptodsl.frontend.parser.ParseError` for syntax errors and
     :class:`CompileError` for programs that parse but break the language rules.

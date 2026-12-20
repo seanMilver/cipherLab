@@ -15,8 +15,9 @@ from lark import Lark, Transformer, v_args
 from lark.exceptions import UnexpectedCharacters, UnexpectedEOF, UnexpectedInput, UnexpectedToken, VisitError
 
 from .ast import (
-    Algorithm, Assign, BinOp, BinOpKind, BytesLit, Call, FnDef, For, If, Index, IntLit, IODecl, Let,
-    Meta, NamedType, Param, Return, SeqLit, SeqType, Slice, Span, TypeAlias, UnOp, UnOpKind, Var,
+    Algorithm, Assign, BinOp, BinOpKind, BytesLit, Call, ConstDecl, FnDef, For, If, Index, IntLit, IODecl,
+    Let, LetTuple, Meta, Module, NamedType, Param, Return, SeqLit, SeqType, Slice, SliceFrom, Span,
+    TupleType, TypeAlias, UnOp, UnOpKind, Var,
 )
 
 
@@ -78,12 +79,19 @@ class ToAST(Transformer):
     def slice(self, meta, target, start, end):
         return Slice(target, start, end, span=_span(meta))
 
+    def slice_from(self, meta, target, start, length):
+        return SliceFrom(target, start, length, span=_span(meta))
+
     # ----- types -----
     def named_type(self, meta, name):
         return NamedType(str(name), span=_span(meta))
 
     def seq_type(self, meta, length, elem=None):
-        return SeqType(int(length), elem, span=_span(meta))
+        size = int(length) if length.type == "INT" else str(length)
+        return SeqType(size, elem, span=_span(meta))
+
+    def tuple_type(self, meta, *elems):
+        return TupleType(tuple(elems), span=_span(meta))
 
     # ----- statements -----
     def block(self, meta, *stmts):
@@ -91,6 +99,10 @@ class ToAST(Transformer):
 
     def let_stmt(self, meta, name, declared_type, value):
         return Let(str(name), declared_type, value, span=_span(meta))
+
+    def let_tuple(self, meta, *parts):
+        *names, value = parts
+        return LetTuple(tuple(str(name) for name in names), value, span=_span(meta))
 
     def assign_stmt(self, meta, target, value):
         return Assign(target, value, span=_span(meta))
@@ -101,10 +113,13 @@ class ToAST(Transformer):
     def if_stmt(self, meta, cond, then_body, else_body):
         return If(cond, then_body, else_body or (), span=_span(meta))
 
-    def return_stmt(self, meta, value):
-        return Return(value, span=_span(meta))
+    def return_stmt(self, meta, *values):
+        return Return(tuple(values), span=_span(meta))
 
     # ----- declarations -----
+    def const_decl(self, meta, name, declared_type, value):
+        return ConstDecl(str(name), declared_type, value, span=_span(meta))
+
     def meta(self, meta, key, value):
         return Meta(str(key), json.loads(value), span=_span(meta))
 
@@ -137,8 +152,8 @@ class ToAST(Transformer):
         return Algorithm(str(name), tuple(metadata), tuple(inputs), tuple(outputs),
                          tuple(aliases), tuple(functions), tuple(body), span=_span(meta))
 
-    def start(self, meta, algorithm):
-        return algorithm
+    def start(self, meta, *items):
+        return Module(tuple(items), span=_span(meta))
 
 
 @lru_cache(maxsize=1)
@@ -181,8 +196,8 @@ def _describe_error(error: UnexpectedInput) -> str:
     return str(error)
 
 
-def parse(source: str) -> Algorithm:
-    """Parse CryptoDSL source text into an :class:`Algorithm` AST."""
+def parse(source: str) -> Module:
+    """Parse CryptoDSL source text into a :class:`Module` AST."""
     try:
         tree = _lark().parse(source)
     except UnexpectedInput as error:

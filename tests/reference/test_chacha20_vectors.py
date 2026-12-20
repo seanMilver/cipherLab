@@ -34,7 +34,7 @@ algorithm QuarterRound {
 def test_quarter_round_rfc8439_2_1_1():
     algorithm = compile_source(QUARTER_ROUND)
     state = bytes.fromhex("11111111" "01020304" "9b8d6f43" "01234567")
-    assert execute(algorithm, {"state": state}).hex() == "ea2a92f4" "cb1cf8ce" "4581472e" "5881c4bb"
+    assert execute(algorithm, {"state": state})["result"].hex() == "ea2a92f4" "cb1cf8ce" "4581472e" "5881c4bb"
 
 
 def test_block_function_rfc8439_2_3_2():
@@ -44,7 +44,7 @@ def test_block_function_rfc8439_2_3_2():
         "counter": (1).to_bytes(4, "little"),
         "nonce": bytes.fromhex("000000090000004a00000000"),
     })
-    assert output.hex() == (
+    assert output["keystream"].hex() == (
         "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e"
         "d2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e"
     )

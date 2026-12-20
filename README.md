@@ -40,7 +40,7 @@ cryptodsl --help
 cryptodsl run examples/hello_crypto/sha3_digest.cdsl --input-hex message=68656c6c6f
 ```
 
-This prints a JSON result with the algorithm metadata, the output as hex, and its length in bytes. `python -m cryptodsl.cli run ...` works too.
+This prints a JSON result with the algorithm metadata and each output (as hex, with its length in bytes). When a file defines several algorithms, pick one with `--algorithm NAME`. `python -m cryptodsl.cli run ...` works too.
 
 A larger example, the ChaCha20 block function written entirely in the DSL (RFC 8439 test vector):
 

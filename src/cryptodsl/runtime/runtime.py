@@ -1,8 +1,9 @@
 """Interpreter for checked CryptoDSL programs.
 
-It walks the checked AST and takes every type it needs (literal widths, the
-target of ``split``, conversions at ``let``/return/call boundaries) from the
-checker's type table, so it never re-derives types itself.
+It walks the checked AST and takes everything it needs from the checker's
+tables: the type of each node (literal widths, the target of ``split``,
+conversions at ``let``/return/call boundaries) and which function each call
+refers to. It never re-derives types itself.
 
 Cryptographic primitives are not part of the language: they live in a small
 registry so that adapters for vetted libraries can be added without changing
@@ -14,11 +15,11 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping
 
-from cryptodsl.compiler.checker import CheckedAlgorithm
-from cryptodsl.compiler.types import BIT, BYTES, INTEGER, SeqT, Type, is_word
+from cryptodsl.compiler.checker import CheckedAlgorithm, CheckedModule
+from cryptodsl.compiler.types import BYTES, INTEGER, SeqT, TupleT, Type, is_bytes_like, is_word
 from cryptodsl.frontend.ast import (
-    Assign, BinOp, BinOpKind, BytesLit, Call, Expr, For, If, Index, IntLit, Let, Return, SeqLit, Slice,
-    Stmt, UnOp, UnOpKind, Var,
+    Assign, BinOp, BinOpKind, BytesLit, Call, ConstDecl, Expr, For, If, Index, IntLit, Let, LetTuple, Return,
+    SeqLit, Slice, SliceFrom, Stmt, UnOp, UnOpKind, Var,
 )
 
 from .values import ExecutionError, Value, Word, convert, decode, encode, from_bits, to_bits
@@ -28,11 +29,12 @@ __all__ = ["DEFAULT_PRIMITIVES", "ExecutionError", "Primitive", "execute"]
 Primitive = Callable[..., bytes]
 
 
-def _sha3_256(data: bytes) -> bytes:
-    return hashlib.sha3_256(data).digest()
-
-
-DEFAULT_PRIMITIVES: dict[str, Primitive] = {"sha3_256": _sha3_256}
+DEFAULT_PRIMITIVES: dict[str, Primitive] = {
+    "sha3_256": lambda data: hashlib.sha3_256(data).digest(),
+    "sha3_512": lambda data: hashlib.sha3_512(data).digest(),
+    "shake128": lambda data, length: hashlib.shake_128(data).digest(length),
+    "shake256": lambda data, length: hashlib.shake_256(data).digest(length),
+}
 
 
 def _number(value: Value) -> int:
@@ -95,6 +97,12 @@ def _shift(op: BinOpKind, word: Word, amount: int) -> Word:
     return Word.of((v << amount) | (v >> (w - amount)), w)
 
 
+def _reverse(value: Value) -> Value:
+    if isinstance(value, Word):                       # a word is a sequence of bits
+        return Word(int(format(value.value, f"0{value.width}b")[::-1], 2), value.width)
+    return tuple(reversed(value))
+
+
 def _length(container: Value) -> int:
     return container.width if isinstance(container, Word) else len(container)
 
@@ -123,11 +131,28 @@ def _set_item(container: Value, i: int, item: Value) -> Value:
     return container[:i] + (item,) + container[i + 1:]
 
 
+def _take(container: Value, start: int, end: int) -> Value:
+    """Elements ``start`` (inclusive) to ``end`` (exclusive)."""
+    if start < 0 or end > _length(container):
+        raise ExecutionError(f"Slice [{start} .. {end}] is out of range for a sequence "
+                             f"of length {_length(container)}")
+    if isinstance(container, Word):
+        return Word.of(container.value >> (container.width - end), end - start)
+    if isinstance(container, bytes):
+        return tuple(Word(byte, 8) for byte in container[start:end])
+    return container[start:end]
+
+
 class _Interpreter:
-    def __init__(self, program: CheckedAlgorithm, primitives: Mapping[str, Primitive]):
-        self.types = program.types
-        self.functions = {fn.name: fn for fn in program.ast.functions}
+    def __init__(self, module: CheckedModule, primitives: Mapping[str, Primitive]):
+        self.types = module.types
+        self.call_targets = module.call_targets
         self.primitives = primitives
+        # Module constants, evaluated once in source order.
+        self.constants: dict[str, Value] = {}
+        for item in module.ast.items:
+            if isinstance(item, ConstDecl):
+                self.constants[item.name] = convert(self.eval(item.value, {}), self.types[item])
 
     # ---------------------------------------------------------- statements --
 
@@ -136,11 +161,19 @@ class _Interpreter:
             self.execute(stmt, env)
         ret = body[-1]
         assert isinstance(ret, Return)
-        return convert(self.eval(ret.value, env), self.types[ret])
+        result_type = self.types[ret]
+        if len(ret.values) == 1:
+            return convert(self.eval(ret.values[0], env), result_type)
+        return tuple(
+            convert(self.eval(value, env), elem) for value, elem in zip(ret.values, result_type.elems)
+        )
 
     def execute(self, stmt: Stmt, env: dict[str, Value]) -> None:
         if isinstance(stmt, Let):
             env[stmt.name] = convert(self.eval(stmt.value, env), self.types[stmt])
+        elif isinstance(stmt, LetTuple):
+            for name, value in zip(stmt.names, self.eval(stmt.value, env)):
+                env[name] = value
         elif isinstance(stmt, Assign):
             self.store(stmt.target, convert(self.eval(stmt.value, env), self.types[stmt]), env)
         elif isinstance(stmt, For):
@@ -173,7 +206,7 @@ class _Interpreter:
         if isinstance(expr, BytesLit):
             return tuple(Word(byte, 8) for byte in expr.value)
         if isinstance(expr, Var):
-            return env[expr.name]
+            return env[expr.name] if expr.name in env else self.constants[expr.name]
         if isinstance(expr, SeqLit):
             return tuple(self.eval(item, env) for item in expr.items)
 
@@ -193,16 +226,12 @@ class _Interpreter:
             return _get_item(self.eval(expr.target, env), _number(self.eval(expr.index, env)))
 
         if isinstance(expr, Slice):
-            container = self.eval(expr.target, env)
             start, end = _number(self.eval(expr.start, env)), _number(self.eval(expr.end, env))
-            if end > _length(container):
-                raise ExecutionError(f"Slice [{start} .. {end}] is out of range for a sequence "
-                                     f"of length {_length(container)}")
-            if isinstance(container, Word):
-                return Word.of(container.value >> (container.width - end), end - start)
-            if isinstance(container, bytes):
-                return tuple(Word(byte, 8) for byte in container[start:end])
-            return container[start:end]
+            return _take(self.eval(expr.target, env), start, end)
+
+        if isinstance(expr, SliceFrom):
+            start = _number(self.eval(expr.start, env))
+            return _take(self.eval(expr.target, env), start, start + t.length)
 
         raise ExecutionError(f"Cannot evaluate {type(expr).__name__}")  # pragma: no cover
 
@@ -232,49 +261,73 @@ class _Interpreter:
         return {BinOpKind.LT: x < y, BinOpKind.LE: x <= y, BinOpKind.GT: x > y, BinOpKind.GE: x >= y}[op]
 
     def eval_call(self, expr: Call, t: Type, env: dict[str, Value]) -> Value:
-        name = expr.func
-
-        if name in ("join", "split"):
-            (arg,) = expr.args
-            value, arg_type = self.eval(arg, env), self.types[arg]
-            if arg_type == BYTES:                        # split(some_bytes)
-                return decode(value, t, "The argument of split")
-            return from_bits(to_bits(value, arg_type), t)  # same bits, new shape
-
-        if name in self.functions:
-            fn = self.functions[name]
+        fn = self.call_targets.get(expr)
+        if fn is not None:
             frame = {
                 param.name: convert(self.eval(arg, env), self.types[param])
                 for param, arg in zip(fn.params, expr.args)
             }
             return self.run_body(fn.body, frame)
 
+        name = expr.func
+        if name == "zero":
+            return from_bits(0, t)
+        if name in ("join", "split", "join_le", "split_le", "reverse"):
+            (arg,) = expr.args
+            value, arg_type = self.eval(arg, env), self.types[arg]
+            if name == "reverse":
+                return _reverse(value)
+            if name == "join_le":                     # element 0 becomes the least significant part
+                value = _reverse(value)
+            if arg_type == BYTES:                     # split(some_bytes)
+                result = decode(value, t, f"The argument of {name}")
+            else:                                     # same bits, new shape
+                result = from_bits(to_bits(value, arg_type), t)
+            return _reverse(result) if name == "split_le" else result
+
+        return self.call_primitive(expr, t, env)
+
+    def call_primitive(self, expr: Call, t: Type, env: dict[str, Value]) -> Value:
+        name = expr.func
         try:
             primitive = self.primitives[name]
         except KeyError:
             raise ExecutionError(f"Unknown primitive {name!r}") from None
-        arguments = [encode(self.eval(arg, env), self.types[arg]) for arg in expr.args]
+        arguments = []
+        for arg in expr.args:
+            value, arg_type = self.eval(arg, env), self.types[arg]
+            arguments.append(encode(value, arg_type) if is_bytes_like(arg_type) else _number(value))
         try:
-            value = primitive(*arguments)
+            result = primitive(*arguments)
         except TypeError as exc:
             raise ExecutionError(f"Invalid arguments for primitive {name!r}: {exc}") from exc
-        if not isinstance(value, bytes):
-            raise ExecutionError(f"Primitive {name!r} returned {type(value).__name__}, expected bytes")
-        return value
+        if not isinstance(result, bytes):
+            raise ExecutionError(f"Primitive {name!r} returned {type(result).__name__}, expected bytes")
+        if isinstance(t, SeqT) and len(result) != t.length:
+            raise ExecutionError(f"Primitive {name!r} returned {len(result)} bytes, expected {t.length}")
+        return convert(result, t)
 
 
 def execute(
-    program: CheckedAlgorithm,
+    program: CheckedModule | CheckedAlgorithm,
     inputs: Mapping[str, bytes],
     primitives: Mapping[str, Primitive] | None = None,
-) -> bytes:
-    """Run a checked algorithm on byte-string inputs and return its output as bytes.
+    algorithm: str | None = None,
+) -> dict[str, bytes]:
+    """Run one algorithm on byte-string inputs and return its outputs by name.
 
-    Each input is decoded into its declared type (``[16][8]`` needs exactly
-    16 bytes, ``[32]`` needs 4 bytes, big-endian) and the result is encoded
-    back to bytes the same way.
+    ``program`` is what :func:`~cryptodsl.compiler.compiler.compile_source`
+    returns; ``algorithm`` picks one when the file defines several. Each input
+    is decoded into its declared type (``[16][8]`` needs exactly 16 bytes,
+    ``[32]`` needs 4 bytes, big-endian) and each output is encoded back to
+    bytes the same way.
     """
-    expected_names, provided_names = set(program.input_types), set(inputs)
+    if isinstance(program, CheckedAlgorithm):
+        raise TypeError("execute() takes the CheckedModule returned by compile_source; "
+                        "select the algorithm with algorithm=...")
+    target = program.algorithm(algorithm)
+
+    expected_names, provided_names = set(target.input_types), set(inputs)
     if expected_names != provided_names:
         details = []
         if missing := sorted(expected_names - provided_names):
@@ -284,7 +337,7 @@ def execute(
         raise ExecutionError("; ".join(details))
 
     env: dict[str, Value] = {}
-    for name, input_type in program.input_types.items():
+    for name, input_type in target.input_types.items():
         if not isinstance(inputs[name], bytes):
             raise ExecutionError(f"Input {name!r} must be bytes")
         env[name] = decode(inputs[name], input_type, f"Input {name!r}")
@@ -292,5 +345,6 @@ def execute(
     registry = dict(DEFAULT_PRIMITIVES)
     if primitives:
         registry.update(primitives)
-    result = _Interpreter(program, registry).run_body(program.ast.body, env)
-    return encode(result, program.output_type)
+    result = _Interpreter(program, registry).run_body(target.ast.body, env)
+    values = (result,) if len(target.outputs) == 1 else result
+    return {name: encode(value, t) for (name, t), value in zip(target.outputs, values)}

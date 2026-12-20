@@ -45,8 +45,13 @@ class NamedType(TypeExpr):
 
 @dataclass(frozen=True, eq=False)
 class SeqType(TypeExpr):
-    length: int
+    length: int | str               # a number, or the name of an integer constant
     elem: TypeExpr | None           # None means Bit, so ``[32]`` is a 32-bit word
+
+
+@dataclass(frozen=True, eq=False)
+class TupleType(TypeExpr):
+    elems: tuple[TypeExpr, ...]     # only allowed as a function's return type
 
 
 # ---------------------------------------------------------- expressions ----
@@ -132,6 +137,15 @@ class Slice(Expr):
 
 
 @dataclass(frozen=True, eq=False)
+class SliceFrom(Expr):
+    """``target[start +: length]``: ``start`` may vary, ``length`` is constant."""
+
+    target: Expr
+    start: Expr
+    length: Expr
+
+
+@dataclass(frozen=True, eq=False)
 class SeqLit(Expr):
     items: tuple[Expr, ...]
 
@@ -147,6 +161,14 @@ class Stmt(Node):
 class Let(Stmt):
     name: str
     declared_type: TypeExpr | None
+    value: Expr
+
+
+@dataclass(frozen=True, eq=False)
+class LetTuple(Stmt):
+    """``let (a, b) = f(x)``: unpacks a tuple returned by a function."""
+
+    names: tuple[str, ...]
     value: Expr
 
 
@@ -173,7 +195,7 @@ class If(Stmt):
 
 @dataclass(frozen=True, eq=False)
 class Return(Stmt):
-    value: Expr
+    values: tuple[Expr, ...]        # one value per output (or tuple element)
 
 
 # --------------------------------------------------------- declarations ----
@@ -194,6 +216,13 @@ class Meta(Node):
 class IODecl(Node):
     direction: str                  # "input" or "output"
     param: Param
+
+
+@dataclass(frozen=True, eq=False)
+class ConstDecl(Node):
+    name: str
+    declared_type: TypeExpr | None
+    value: Expr
 
 
 @dataclass(frozen=True, eq=False)
@@ -233,3 +262,17 @@ class Algorithm(Node):
     @property
     def parameter_set(self) -> str | None:
         return self.meta_value("parameter_set")
+
+
+@dataclass(frozen=True, eq=False)
+class Module(Node):
+    """A whole source file: constants, type aliases, functions and algorithms in source order.
+
+    Order matters: a constant or function can only use what is defined above it.
+    """
+
+    items: tuple[Node, ...]
+
+    @property
+    def algorithms(self) -> tuple[Algorithm, ...]:
+        return tuple(item for item in self.items if isinstance(item, Algorithm))

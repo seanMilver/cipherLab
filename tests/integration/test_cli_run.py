@@ -15,8 +15,10 @@ def test_run_example_prints_json(capsys):
         "algorithm": "Sha3Digest",
         "kind": "hash",
         "parameter_set": "SHA3-256",
-        "output_hex": "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532",
-        "output_bytes": 32,
+        "outputs": {"digest": {
+            "hex": "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532",
+            "bytes": 32,
+        }},
     }
 
 
