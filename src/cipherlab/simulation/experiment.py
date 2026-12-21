@@ -28,7 +28,7 @@ from cipherlab.backends.registry import make_mlkem_backend
 from cipherlab.simulation.client import run_trial, send_quit
 from cipherlab.simulation.measure import Randomness
 
-__all__ = ["ExperimentReport", "cpu_clock_step_ms", "percentile", "run_experiment", "summarise"]
+__all__ = ["ExperimentReport", "add_server_log", "cpu_clock_step_ms", "percentile", "run_experiment", "summarise"]
 
 STATUSES = ("completed", "failed", "timed out")
 # (record, measurement) pairs summarised in the report; client-side unless marked server.
@@ -95,6 +95,10 @@ class ExperimentReport:
     trials: list[dict] = field(default_factory=list)
     summary: dict = field(default_factory=dict)
 
+    @classmethod
+    def from_dict(cls, data: dict) -> "ExperimentReport":
+        return cls(data["setup"], data["trials"], data.get("summary", {}))
+
     def to_dict(self) -> dict:
         return {"setup": self.setup, "summary": self.summary, "trials": self.trials}
 
@@ -156,9 +160,14 @@ def run_experiment(
     memory: bool = False,
     source: Path | None = None,
     connect: tuple[str, int] | None = None,
+    stop_server: bool = False,
     progress: Callable[[dict], None] | None = None,
 ) -> ExperimentReport:
-    """Run ``warmup + trials`` key exchanges and summarise them."""
+    """Run ``warmup + trials`` key exchanges and summarise them.
+
+    With ``connect`` the server runs elsewhere; ``stop_server`` then sends it QUIT at
+    the end, and its log can be added later with :func:`add_server_log`.
+    """
     client = make_mlkem_backend(backend, source)
     randomness = Randomness(seed)
     server_log: list[dict] = []
@@ -187,13 +196,23 @@ def run_experiment(
                 if progress:
                     progress(record)
         finally:
+            if proc is None and stop_server:
+                send_quit(address, timeout)
             if proc is not None:
                 _stop_server(proc, address)
                 server_log = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
+    report = ExperimentReport(setup, records)
+    add_server_log(report, server_log)
+    return report
+
+
+def add_server_log(report: ExperimentReport, server_log: list[dict]) -> None:
+    """Fold the server's records (one JSON object per line of its log) into the report."""
     if server_log and "server" in server_log[0]:
-        setup["server"] = server_log[0]["server"]
-    _merge(records, server_log[1:])
-    return ExperimentReport(setup, records, summarise(records, warmup))
+        report.setup["server"] = server_log[0]["server"]
+        server_log = server_log[1:]
+    _merge(report.trials, server_log)
+    report.summary = summarise(report.trials, report.setup["warmup"])
 
 
 def _merge(records: list[dict], server_records: list[dict]) -> None:

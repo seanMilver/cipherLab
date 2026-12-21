@@ -84,7 +84,7 @@ def _simulate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
         report = run_experiment(args.backend, trials=args.trials, warmup=args.warmup, seed=args.seed,
                                 timeout=args.timeout, memory=args.memory, source=args.source,
-                                connect=connect, progress=progress if args.verbose else None)
+                                connect=connect, stop_server=args.stop_server, progress=progress if args.verbose else None)
     except (OSError, ValueError, RuntimeError, BackendError, ParseError, CompileError) as exc:
         parser.exit(2, f"cipherlab: error: {exc}\n")
     print(report.to_text())
@@ -92,6 +92,32 @@ def _simulate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         report.write_json(args.json)
         print(f"results written to {args.json}")
     return 0 if report.summary["success_rate"] == 1.0 else 1
+
+
+def _netem(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Run the client-server experiment once per network condition, in Docker."""
+    from cipherlab.simulation.netem import CONDITIONS, netem_table, run_netem
+
+    conditions = {}
+    for item in (args.conditions.split(",") if args.conditions else CONDITIONS):
+        name, _, custom = item.partition("=")
+        if custom or name == "baseline":
+            conditions[name] = custom.strip()
+        elif name in CONDITIONS:
+            conditions[name] = CONDITIONS[name]
+        else:
+            parser.exit(2, f"cipherlab: error: unknown condition {name!r}; known: {', '.join(CONDITIONS)},"
+                           " or NAME=NETEM-ARGS\n")
+    try:
+        combined, out = run_netem(args.backend, conditions, trials=args.trials, warmup=args.warmup,
+                                  seed=args.seed, timeout=args.timeout, out=args.out,
+                                  echo=(lambda line: print(line, flush=True)) if args.verbose else None)
+    except (OSError, RuntimeError) as exc:
+        parser.exit(2, f"cipherlab: error: {exc}\n")
+    print(netem_table(combined))
+    print(f"\nall reports in {out}")
+    done = all(c["summary"]["success_rate"] == 1.0 for c in combined["conditions"].values())
+    return 0 if done else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -125,8 +151,20 @@ def main(argv: list[str] | None = None) -> int:
     sim.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for each message (NFR-04)")
     sim.add_argument("--memory", action="store_true", help="also measure peak memory (slower)")
     sim.add_argument("--connect", metavar="HOST:PORT", help="use a server that is already running")
+    sim.add_argument("--stop-server", action="store_true", help="with --connect: stop that server at the end")
     sim.add_argument("--json", type=Path, metavar="FILE", help="also write every trial as JSON")
     sim.add_argument("-v", "--verbose", action="store_true", help="print each trial as it finishes")
+
+    net = subcommands.add_parser("netem", help="run the experiment under network conditions (Docker + tc netem)")
+    net.add_argument("--backend", choices=["dsl", "openssl"], default="dsl")
+    net.add_argument("--conditions", metavar="LIST",
+                     help="comma-separated names (baseline, delay-20ms, ...) or NAME=NETEM-ARGS; default: all")
+    net.add_argument("--trials", type=int, default=30)
+    net.add_argument("--warmup", type=int, default=1)
+    net.add_argument("--seed", type=int)
+    net.add_argument("--timeout", type=float, default=60.0)
+    net.add_argument("--out", type=Path, help="folder for the reports (default: benchmark_results/netem-...)")
+    net.add_argument("-v", "--verbose", action="store_true")
 
     subcommands.add_parser("serve", help="run only the server (see: cipherlab serve --help)", add_help=False)
 
@@ -138,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
         return serve_main(argv[1:])
 
     args = parser.parse_args(argv)
+    if args.command == "netem":
+        return _netem(args, net)
     if args.command == "simulate":
         return _simulate(args, sim)
     if args.command == "run":
