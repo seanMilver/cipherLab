@@ -4,6 +4,8 @@ import hashlib
 import io
 import json
 import socket
+import statistics
+import struct
 import threading
 import time
 
@@ -11,9 +13,12 @@ import pytest
 
 from cipherlab.algorithms.mlkem import ML_KEM_768
 from cipherlab.backends import BackendInfo, InvalidInputError
-from cipherlab.simulation.client import run_trial, send_quit
-from cipherlab.simulation.experiment import _merge, cpu_clock_step_ms, percentile, summarise
+from cipherlab.cli.main import main
+from cipherlab.simulation import client, experiment
+from cipherlab.simulation.client import connect, run_trial, send_quit
+from cipherlab.simulation.experiment import _merge, cpu_clock_step_ms, percentile, run_experiment, summarise
 from cipherlab.simulation.measure import Randomness, measure
+from cipherlab.simulation.protocol import EK, ERR, Channel
 from cipherlab.simulation.server import serve
 
 
@@ -61,6 +66,7 @@ def server():
         def finish():
             send_quit(address)
             thread.join(5)
+            listener.close()
             return [json.loads(line) for line in log.getvalue().splitlines()]
         return address, finish
 
@@ -106,6 +112,72 @@ def test_slow_server_times_out(server):
     record = run_trial(FakeKEM(), address, 0, randomness=Randomness(1), timeout=0.2)
     assert record["status"] == "timed out"
     finish()
+
+
+@pytest.mark.parametrize("size", [0, 2, 3])
+def test_short_ek_message_does_not_stop_the_server(server, size):
+    address, finish = server(FakeKEM())
+    with connect(address, 5) as sock:
+        ch = Channel(sock)
+        ch.send(EK, bytes(size))
+        assert ch.receive(ERR) == (ERR, b"EK message too short")
+    record = run_trial(FakeKEM(), address, 1, randomness=Randomness(1), timeout=5)
+    log = finish()
+    assert record["status"] == "completed"           # the next client is still served
+    assert log[1]["status"] == "failed" and f"EK message of {size} bytes is too short" in log[1]["error"]
+    assert log[2]["status"] == "completed"
+
+
+def test_report_survives_a_server_that_died(server, monkeypatch):
+    monkeypatch.setattr(experiment, "make_mlkem_backend", lambda *_: FakeKEM())
+    address, finish = server(FakeKEM())
+
+    def stop_after_first(record):
+        if record["trial"] == 0:
+            finish()
+
+    report = run_experiment("fake", trials=2, warmup=0, seed=1, timeout=1,
+                            connect=address, stop_server=True, progress=stop_after_first)
+    assert report.trials[0]["status"] == "completed" and report.trials[1]["status"] != "completed"
+    assert report.summary["success_rate"] == 0.5
+    assert report.setup["stop_server_error"]
+    assert "warning: could not tell the server to stop" in report.to_text()
+
+
+def test_connecting_adds_no_clock_tick():
+    # socket.create_connection with a timeout takes about 15 ms here on Windows.
+    times = []
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        for _ in range(21):
+            start = time.perf_counter()
+            with connect(listener.getsockname(), 5) as sock:
+                assert sock.gettimeout() == 5
+                peer, _ = listener.accept()
+                with peer:               # a full round trip, so a delay cannot hide in the first send
+                    sock.sendall(b"x")
+                    peer.sendall(peer.recv(1))
+                    assert sock.recv(1) == b"x"
+                    times.append(time.perf_counter() - start)
+    assert statistics.median(times) < 0.005
+
+
+def test_connect_reports_refusal_and_timeout(monkeypatch):
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        address = listener.getsockname()
+    with pytest.raises(ConnectionRefusedError):
+        connect(address, 10)
+    monkeypatch.setattr(socket.socket, "connect_ex", lambda *_: client.errno.EWOULDBLOCK)
+    monkeypatch.setattr(client.select, "select", lambda *_: ([], [], []))
+    with pytest.raises(TimeoutError):
+        connect(address, 0.1)
+
+
+@pytest.mark.parametrize("value", ["localhost", ":5000", "localhost:", "localhost:abc", "localhost:70000"])
+def test_bad_connect_address_is_explained(capsys, value):
+    with pytest.raises(SystemExit) as exc:
+        main(["simulate", "--backend", "openssl", "--connect", value])
+    assert exc.value.code == 2
+    assert "expected HOST:PORT" in capsys.readouterr().err
 
 
 def test_percentile_is_nearest_rank():

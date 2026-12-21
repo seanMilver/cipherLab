@@ -145,6 +145,8 @@ class ExperimentReport:
             lines.append("")
             for t in problems:
                 lines.append(f"  trial {t['trial']:<4} {t['status']:<10} {t.get('error', '')}")
+        if s.get("stop_server_error"):
+            lines += ["", f"  warning: could not tell the server to stop ({s['stop_server_error']})"]
         lines += ["", "  wall = real time, including waiting; cpu = time spent computing in that process"
                   f" (its clock moves in steps of {s['cpu_clock_step_ms']:.1f} ms here).",
                   "  encaps is measured on the server; keygen, decaps and the whole exchange on the client."]
@@ -207,7 +209,10 @@ def run_experiment(
                     progress(record)
         finally:
             if proc is None and stop_server:
-                send_quit(address, timeout)
+                try:
+                    send_quit(address, timeout)
+                except OSError as exc:   # the server is gone: keep the trials already measured
+                    setup["stop_server_error"] = f"{type(exc).__name__}: {exc}"
             if proc is not None:
                 _stop_server(proc, address)
                 server_log = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]

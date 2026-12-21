@@ -47,6 +47,9 @@ def handle(backend: AlgorithmBackend, ch: Channel, *, randomness: Randomness, me
         kind, payload = ch.receive(EK, QUIT)
         if kind == QUIT:
             return None
+        if len(payload) < 4:             # no room for the trial number
+            ch.send(ERR, b"EK message too short")
+            raise ProtocolError(f"EK message of {len(payload)} bytes is too short")
         record["trial"] = trial = struct.unpack(">I", payload[:4])[0]
         inputs = {"ek": payload[4:], "m": randomness.bytes(trial, "m")}
         try:

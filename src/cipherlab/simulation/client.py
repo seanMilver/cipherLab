@@ -2,15 +2,52 @@
 
 from __future__ import annotations
 
+import errno
+import os
+import select
 import socket
 import struct
+import sys
 import time
 
 from cipherlab.backends.base import AlgorithmBackend, BackendError, run_checked
 from cipherlab.simulation.measure import Randomness, measure
 from cipherlab.simulation.protocol import CT, EK, FIN, OK, QUIT, Channel, ProtocolError, confirmation_tag
 
-__all__ = ["run_trial", "send_quit"]
+__all__ = ["connect", "run_trial", "send_quit"]
+
+
+def connect(address: tuple[str, int], timeout: float) -> socket.socket:
+    """Open a TCP connection, giving up after ``timeout`` seconds.
+
+    Used instead of ``socket.create_connection(..., timeout=...)``, which on Windows
+    often takes about 15 ms even on loopback, which would be measured as network time.
+    The slow step is reading SO_ERROR right after connecting, so on Windows it is read
+    only when ``select`` reports that the connection failed.
+    """
+    error: OSError | None = None
+    for family, kind, proto, _, target in socket.getaddrinfo(*address, type=socket.SOCK_STREAM):
+        sock = None
+        try:
+            sock = socket.socket(family, kind, proto)
+            sock.setblocking(False)
+            code = sock.connect_ex(target)
+            if code in (errno.EINPROGRESS, errno.EWOULDBLOCK):
+                _, writable, failed = select.select([], [sock], [sock], timeout)
+                if not writable and not failed:
+                    raise TimeoutError("connect timed out")
+                # Windows puts a failed connection in the third set; Linux only marks it writable.
+                check = failed or sys.platform != "win32"
+                code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) if check else 0
+            if code:
+                raise OSError(code, getattr(socket, "errorTab", {}).get(code) or os.strerror(code))
+            sock.settimeout(timeout)
+            return sock
+        except OSError as exc:           # try the host's next address, if it has one
+            error = exc
+            if sock is not None:
+                sock.close()
+    raise error or OSError(f"no address found for {address[0]}")
 
 
 def run_trial(backend: AlgorithmBackend, address: tuple[str, int], trial: int, *,
@@ -26,7 +63,7 @@ def run_trial(backend: AlgorithmBackend, address: tuple[str, int], trial: int, *
     try:
         keys, record["keygen"] = measure(lambda: run_checked(backend, "keygen", {
             "d": randomness.bytes(trial, "d"), "z": randomness.bytes(trial, "z")}), memory=memory)
-        with socket.create_connection(address, timeout=timeout) as sock:
+        with connect(address, timeout) as sock:
             ch = Channel(sock)
             ch.send(EK, struct.pack(">I", trial) + keys["ek"])
             _, c = ch.receive(CT)
@@ -49,5 +86,5 @@ def run_trial(backend: AlgorithmBackend, address: tuple[str, int], trial: int, *
 
 def send_quit(address: tuple[str, int], timeout: float = 10.0) -> None:
     """Ask the server to stop after the last trial."""
-    with socket.create_connection(address, timeout=timeout) as sock:
+    with connect(address, timeout) as sock:
         Channel(sock).send(QUIT)

@@ -27,6 +27,13 @@ def _parse_hex_inputs(items: list[str]) -> dict[str, bytes]:
     return values
 
 
+def _host_port(text: str) -> tuple[str, int]:
+    host, _, port = text.rpartition(":")
+    if not host or not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise argparse.ArgumentTypeError(f"expected HOST:PORT (for example 127.0.0.1:5000), got {text!r}")
+    return host, int(port)
+
+
 def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
         module = compile_source(args.source.read_text(encoding="utf-8"))
@@ -72,11 +79,6 @@ def _simulate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from cipherlab.backends import BackendError
     from cipherlab.simulation.experiment import run_experiment
 
-    connect = None
-    if args.connect:
-        host, _, port = args.connect.rpartition(":")
-        connect = (host, int(port))
-
     def progress(r: dict) -> None:
         label = "warm-up" if r["warmup"] else "trial"
         print(f"  {label} {r['trial']:<4} {r['status']:<10} {r['total']['wall_ns'] / 1e6:9.1f} ms", flush=True)
@@ -84,7 +86,7 @@ def _simulate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
         report = run_experiment(args.backend, trials=args.trials, warmup=args.warmup, seed=args.seed,
                                 timeout=args.timeout, memory=args.memory, source=args.source,
-                                connect=connect, stop_server=args.stop_server, progress=progress if args.verbose else None)
+                                connect=args.connect, stop_server=args.stop_server, progress=progress if args.verbose else None)
     except (OSError, ValueError, RuntimeError, BackendError, ParseError, CompileError) as exc:
         parser.exit(2, f"cipherlab: error: {exc}\n")
     print(report.to_text())
@@ -162,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     sim.add_argument("--seed", type=int, help="derive d, z, m from this seed (repeatable) instead of os.urandom")
     sim.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for each message (NFR-04)")
     sim.add_argument("--memory", action="store_true", help="also measure peak memory (slower)")
-    sim.add_argument("--connect", metavar="HOST:PORT", help="use a server that is already running")
+    sim.add_argument("--connect", type=_host_port, metavar="HOST:PORT", help="use a server that is already running")
     sim.add_argument("--stop-server", action="store_true", help="with --connect: stop that server at the end")
     sim.add_argument("--json", type=Path, metavar="FILE", help="also write every trial as JSON")
     sim.add_argument("-v", "--verbose", action="store_true", help="print each trial as it finishes")
