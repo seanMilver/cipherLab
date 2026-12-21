@@ -1,0 +1,165 @@
+"""The joint demo: from the compiled spec, through reference tests, to a client-server run and report.
+
+    cipherlab demo                 quick version for a live demo (about half a minute)
+    cipherlab demo --full          every NIST case and 30 exchanges (a few minutes)
+    cipherlab demo --network       also run three network conditions live in Docker
+    cipherlab demo --pause         wait for Enter between steps, to talk through each one
+
+Everything the demo produces is saved in one folder (default
+benchmark_results/demo-<time>/), with a summary.md that lists each step's result.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import platform
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+from cipherlab import __version__
+
+__all__ = ["run_demo"]
+
+ROOT = Path(__file__).resolve().parents[2]
+QUICK = {"limit": 2, "trials": 5, "net_trials": 3}
+FULL = {"limit": None, "trials": 30, "net_trials": 30}
+LIVE_CONDITIONS = {"baseline": "", "delay-100ms": "delay 100ms", "loss-10%": "loss 10%"}
+
+
+def _git_commit() -> str:
+    try:
+        sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+        dirty = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=no"],
+                               capture_output=True, text=True, timeout=10).stdout.strip()
+        return f"{sha}{' (with uncommitted changes)' if dirty else ''}" if sha else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def run_demo(backend: str = "dsl", *, full: bool = False, network: bool = False, out: Path | None = None,
+             pause: bool = False, say: Callable[[str], None] = print) -> tuple[bool, Path]:
+    """Run the demo; returns (everything passed, folder with the reports)."""
+    from cipherlab.backends.dsl import ML_KEM_EXAMPLE
+    from cipherlab.backends.registry import make_mlkem_backend
+    from cipherlab.compiler.compiler import compile_source
+    from cipherlab.conformance import load_mlkem_acvp, run_suite
+    from cipherlab.simulation.experiment import run_experiment
+
+    size = FULL if full else QUICK
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    out = out or ROOT / "benchmark_results" / f"demo-{backend}-{stamp}"
+    out.mkdir(parents=True, exist_ok=True)
+    summary = [f"# cipherLab demo, {datetime.now(timezone.utc).isoformat(timespec='seconds')}", "",
+               f"- implementation tested: **{backend}**, mode: **{'full' if full else 'quick'}**",
+               f"- cipherLab {__version__}, git commit {_git_commit()}, Python {platform.python_version()},"
+               f" {platform.platform(terse=True)}", ""]
+    ok = True
+    step_no = 0
+
+    def step(title: str, why: str) -> None:
+        nonlocal step_no
+        step_no += 1
+        if pause and step_no > 1:
+            input("\n  [Enter] for the next step ")
+        say(f"\n{'=' * 78}\n STEP {step_no}. {title}\n {why}\n{'=' * 78}")
+
+    # 1. the specification ----------------------------------------------------------------
+    step("The specification: ML-KEM-768 written in the cipherLab language",
+         "Sean's .cdsl file is parsed and type-checked; each `algorithm` block becomes runnable.")
+    text = ML_KEM_EXAMPLE.read_text(encoding="utf-8")
+    start = time.perf_counter()
+    module = compile_source(text)
+    compile_ms = (time.perf_counter() - start) * 1000
+    sha = hashlib.sha256(text.encode()).hexdigest()[:12]
+    say(f"  file     : {ML_KEM_EXAMPLE.relative_to(ROOT).as_posix()} ({len(text.splitlines())} lines,"
+        f" sha256 {sha})")
+    say(f"  compiled : in {compile_ms:.0f} ms, {len(module.algorithms)} algorithm blocks")
+    say("  (type [n][8] = n bytes; [8] = one byte)")
+    for alg in module.algorithms.values():
+        ins = ", ".join(f"{n}: {t}" for n, t in alg.input_types.items())
+        outs = ", ".join(f"{n}: {t}" for n, t in alg.outputs)
+        say(f"    {alg.name:<15}({ins}) -> {outs}")
+    summary += ["## 1. Specification",
+                f"- `{ML_KEM_EXAMPLE.name}` (sha256 {sha}) compiled in {compile_ms:.0f} ms;"
+                f" blocks: {', '.join(module.algorithms)}", ""]
+
+    # 2. the interface ------------------------------------------------------------------------
+    step("One interface for every implementation",
+         "Tests and experiments only talk to this interface, so they run unchanged on any backend.")
+    impl = make_mlkem_backend(backend)
+    info = impl.info.as_dict()
+    for key, value in info.items():
+        if key not in impl.spec.operations:
+            say(f"  {key:<9}: {value}")
+
+    def fields(fs):
+        return ", ".join(f"{f.name}[{f.length}]{'*' if f.secret else ''}" for f in fs)
+    for name, op in impl.spec.operations.items():
+        block = f"  (block {info[name]})" if name in info else ""
+        say(f"  {name:<9}: ({fields(op.inputs)}) -> ({fields(op.outputs)}){block}")
+    say("  (* = secret: never written to any report)")
+    summary += ["## 2. Interface", f"- {impl.info.name} {impl.info.version} ({impl.info.engine})", ""]
+
+    # 3. reference tests ------------------------------------------------------------------------
+    limit = size["limit"]
+    step("Reference tests: NIST ACVP vectors",
+         "Every output is compared byte for byte with NIST's expected answer."
+         + ("" if limit is None else f" Quick mode: {limit} cases per group."))
+    report = run_suite(impl, load_mlkem_acvp(), limit=limit)
+    say(report.to_text())
+    report.write_json(out / "1-match-report.json")
+    (out / "1-match-report.txt").write_text(report.to_text(), encoding="utf-8")
+    c = report.counts
+    ok &= report.ok
+    summary += ["## 3. Reference tests (NIST ACVP, " + report.reference["version"] + ")",
+                f"- {c['match']} match, {c['behaviour passed']} behaviour passed, {c['failed']} failed,"
+                f" {c['not tested']} not tested", ""]
+
+    # 4. client-server --------------------------------------------------------------------------
+    trials = size["trials"]
+    step("Client and server exchange a key over TCP",
+         f"keygen -> ek -> encaps -> c -> decaps, then key confirmation. {trials} measured trials + 1 warm-up.")
+    exp = run_experiment(backend, trials=trials, warmup=1,
+                         progress=lambda r: say(f"  {'warm-up' if r['warmup'] else 'trial'} {r['trial']:<3}"
+                                                f" {r['status']:<10} {r['total']['wall_ns'] / 1e6:8.0f} ms"))
+    say(exp.to_text())
+    exp.write_json(out / "2-client-server.json")
+    (out / "2-client-server.txt").write_text(exp.to_text(), encoding="utf-8")
+    s = exp.summary
+    total = s["times_ms"].get("total wall", {})
+    ok &= s["success_rate"] == 1.0
+    summary += ["## 4. Client-server over TCP",
+                f"- {s['status']['completed']}/{s['trials']} completed; exchange median"
+                f" {total.get('median', 0):.0f} ms, p95 {total.get('p95', 0):.0f} ms;"
+                f" {s['bytes'].get('client -> server')} B client->server,"
+                f" {s['bytes'].get('server -> client')} B server->client", ""]
+
+    # 5. network conditions -------------------------------------------------------------------
+    if network:
+        from cipherlab.simulation.netem import netem_table, run_netem
+        n = size["net_trials"]
+        step("The same exchange under network conditions (Docker + tc netem)",
+             f"Server and client in two containers; {', '.join(LIVE_CONDITIONS)}; {n} trials each.")
+        combined, net_dir = run_netem(backend, LIVE_CONDITIONS, trials=n, warmup=1, out=out / "3-network",
+                                      echo=lambda line: say(line))
+        table = netem_table(combined)
+        ok &= all(c["summary"]["success_rate"] == 1.0 for c in combined["conditions"].values())
+        source = "run live"
+    else:
+        step("The same exchange under network conditions (Docker + tc netem)",
+             "Not run live (add --network); showing the latest saved full run instead.")
+        saved = sorted((ROOT / "benchmark_results").glob(f"netem-{backend}-*/combined.txt"))
+        table = saved[-1].read_text(encoding="utf-8") if saved else "  no saved run yet: cipherlab netem --backend " + backend
+        source = f"saved run {saved[-1].parent.name}" if saved else "none"
+    say(table)
+    (out / "3-network.txt").write_text(table, encoding="utf-8")
+    summary += [f"## 5. Network conditions ({source})", "```", table, "```", ""]
+
+    summary.append(f"**Result: {'everything passed' if ok else 'SOMETHING FAILED, see the reports'}**")
+    (out / "summary.md").write_text("\n".join(summary) + "\n", encoding="utf-8")
+    say(f"\n{'=' * 78}\n DEMO {'PASSED' if ok else 'FAILED'}. Reports and summary.md in:\n {out}\n{'=' * 78}")
+    return ok, out

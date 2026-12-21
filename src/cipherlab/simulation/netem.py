@@ -24,9 +24,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from cipherlab.simulation.experiment import ExperimentReport, add_server_log
+from cipherlab.simulation.experiment import ExperimentReport, add_server_log, summarise
 
-__all__ = ["CONDITIONS", "run_netem", "netem_table"]
+__all__ = ["CONDITIONS", "rebuild", "run_netem", "netem_table"]
 
 ROOT = Path(__file__).resolve().parents[3]
 IMAGE = "cipherlab-sim:local"
@@ -175,6 +175,20 @@ def run_netem(backend: str = "dsl", conditions: dict[str, str] | None = None, *,
     return combined, out
 
 
+def rebuild(out: Path) -> dict:
+    """Recompute every condition's summary from its saved trials and rewrite the combined files."""
+    combined = json.loads((out / "combined.json").read_text(encoding="utf-8"))
+    for name, cond in combined["conditions"].items():
+        report = ExperimentReport.from_dict(json.loads((out / f"{name}.json").read_text(encoding="utf-8")))
+        report.summary = summarise(report.trials, report.setup["warmup"])
+        report.write_json(out / f"{name}.json")
+        (out / f"{name}.txt").write_text(report.to_text(), encoding="utf-8")
+        cond["summary"] = report.summary
+    (out / "combined.json").write_text(json.dumps(combined, indent=2), encoding="utf-8")
+    (out / "combined.txt").write_text(netem_table(combined), encoding="utf-8")
+    return combined
+
+
 def netem_table(combined: dict) -> str:
     """One line per condition: outcome, exchange time, and how much of it was not computing."""
     lines = [
@@ -185,7 +199,7 @@ def netem_table(combined: dict) -> str:
         "  netem settings apply to each direction: one-way delay d means a round trip of 2d.",
         "",
         f"  {'condition':<14}{'netem':<18}{'done/fail/t.o.':>15}{'median ms':>11}{'p95 ms':>10}"
-        f"{'compute ms':>12}{'other ms':>10}",
+        f"{'compute ms':>12}{'other ms':>10}{'p95':>10}",
     ]
     for name, c in combined["conditions"].items():
         s = c["summary"]
@@ -193,11 +207,14 @@ def netem_table(combined: dict) -> str:
         t = s["times_ms"]
         total = t.get("total wall", {})
         compute = sum(t[k]["median"] for k in ("keygen wall", "encaps wall", "decaps wall") if k in t)
-        median = total.get("median", float("nan"))
+        other = t.get("other wall", {})
+        nan = float("nan")
         lines.append(
             f"  {name:<14}{c['netem']:<18}{st['completed']:>6}/{st['failed']}/{st['timed out']:<6}"
-            f"{median:>11.0f}{total.get('p95', float('nan')):>10.0f}{compute:>12.0f}{median - compute:>10.0f}")
+            f"{total.get('median', nan):>11.0f}{total.get('p95', nan):>10.0f}{compute:>12.0f}"
+            f"{other.get('median', nan):>10.0f}{other.get('p95', nan):>10.0f}")
     lines += ["",
-              "  compute = median keygen + encaps + decaps; other = the rest of the median exchange:",
-              "  network delay, retransmissions after loss, transfer time, connection set-up."]
+              "  compute = median keygen + encaps + decaps.",
+              "  other = per trial, the exchange minus its three operations (network delay, resending after",
+              "  loss, transfer time, connection set-up); median and p95 over the trials."]
     return "\n".join(lines)

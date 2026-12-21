@@ -101,7 +101,7 @@ class MatchReport:
         if shown:
             lines.append("")
             for cases, r in _runs(shown):
-                lines.append(f"  {cases:<{width + 15}} {r.status:<16} {r.detail}")
+                lines.append(f"  {cases:<{width + 17}} {r.status:<16} {r.detail}")
         lines.append("")
         lines.append("RESULT: " + ("no failures" if self.ok else f"{c[FAILED]} FAILED"))
         return "\n".join(lines)
@@ -132,7 +132,9 @@ def run_suite(
     seen: dict[str, int] = {}
     for case in suite.cases:
         seen[case.group] = seen.get(case.group, 0) + 1
-        if limit is not None and seen[case.group] > limit:
+        if case.operation not in backend.spec.operations:
+            result = run_case(backend, case)            # reported as not tested: no such operation
+        elif limit is not None and seen[case.group] > limit:
             result = CaseResult(case.label, case.operation, NOT_TESTED, f"left out (limit {limit} per group)")
         else:
             result = run_case(backend, case)

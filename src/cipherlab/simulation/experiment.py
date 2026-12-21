@@ -82,6 +82,16 @@ def summarise(trials: list[dict], warmup: int = 0) -> dict:
                 summary["times_ms"][f"{key} {metric[:-3]}"] = {
                     "median": percentile(values, 50) / 1e6, "p95": percentile(values, 95) / 1e6,
                     "min": min(values) / 1e6, "max": max(values) / 1e6, "n": len(values)}
+    # Per trial: the part of the exchange that was not computing (network, waiting, set-up).
+    # Taken per trial and then the median -- not "median total minus median of each step",
+    # which is wrong when computing time varies from trial to trial.
+    ops = ("keygen", "encaps", "decaps")
+    other = [t["total"]["wall_ns"] - sum(t[k]["wall_ns"] for k in ops)
+             for t in done if all("wall_ns" in t.get(k, {}) for k in ops)]
+    if other:
+        summary["times_ms"]["other wall"] = {
+            "median": percentile(other, 50) / 1e6, "p95": percentile(other, 95) / 1e6,
+            "min": min(other) / 1e6, "max": max(other) / 1e6, "n": len(other)}
     for direction, name in (("bytes_sent", "client -> server"), ("bytes_received", "server -> client")):
         values = [t[direction] for t in done]
         if values:

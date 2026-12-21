@@ -145,3 +145,14 @@ def test_measure_reports_time_and_memory():
     assert len(result) == 200_000
     assert stats["wall_ns"] >= 0 and stats["peak_bytes"] >= 200_000
     assert cpu_clock_step_ms() > 0
+
+
+def test_other_time_is_taken_per_trial():
+    # Compute time varies a lot between trials; the network part (2 ms) does not.
+    def t(n, ops_ms):
+        steps = {k: {"wall_ns": int(ms * 1e6)} for k, ms in zip(("keygen", "encaps", "decaps"), ops_ms)}
+        return {"trial": n, "status": "completed", "total": {"wall_ns": int((sum(ops_ms) + 2) * 1e6)},
+                "bytes_sent": 1, "bytes_received": 1, **steps}
+    s = summarise([t(0, (100, 900, 100)), t(1, (900, 100, 100)), t(2, (100, 100, 900))])
+    assert s["times_ms"]["other wall"]["median"] == pytest.approx(2.0)
+    # the old way, median total minus the medians of the steps, would say 1102 - 300 = 802 ms

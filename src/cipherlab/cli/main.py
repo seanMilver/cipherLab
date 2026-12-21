@@ -120,6 +120,18 @@ def _netem(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     return 0 if done else 1
 
 
+def _demo(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """The hackathon demo: spec -> reference tests -> client-server -> network conditions."""
+    from cipherlab.backends import BackendError
+    from cipherlab.demo import run_demo
+
+    try:
+        ok, _ = run_demo(args.backend, full=args.full, network=args.network, out=args.out, pause=args.pause)
+    except (OSError, RuntimeError, BackendError, ParseError, CompileError) as exc:
+        parser.exit(2, f"cipherlab: error: {exc}\n")
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cipherlab", description="cipherLab toolchain")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -166,6 +178,13 @@ def main(argv: list[str] | None = None) -> int:
     net.add_argument("--out", type=Path, help="folder for the reports (default: benchmark_results/netem-...)")
     net.add_argument("-v", "--verbose", action="store_true")
 
+    demo = subcommands.add_parser("demo", help="the joint demo: spec, reference tests, client-server, network")
+    demo.add_argument("--backend", choices=["dsl", "openssl"], default="dsl")
+    demo.add_argument("--full", action="store_true", help="all NIST cases and 30 exchanges (minutes, not seconds)")
+    demo.add_argument("--network", action="store_true", help="run three network conditions live in Docker")
+    demo.add_argument("--pause", action="store_true", help="wait for Enter between steps")
+    demo.add_argument("--out", type=Path, help="folder for the reports (default: benchmark_results/demo-...)")
+
     subcommands.add_parser("serve", help="run only the server (see: cipherlab serve --help)", add_help=False)
 
     if argv is None:
@@ -176,6 +195,8 @@ def main(argv: list[str] | None = None) -> int:
         return serve_main(argv[1:])
 
     args = parser.parse_args(argv)
+    if args.command == "demo":
+        return _demo(args, demo)
     if args.command == "netem":
         return _netem(args, net)
     if args.command == "simulate":

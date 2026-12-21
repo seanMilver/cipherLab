@@ -16,14 +16,15 @@ def test_table_splits_compute_from_the_rest():
     def summary(total, each):
         return {"status": {"completed": 5, "failed": 0, "timed out": 0}, "success_rate": 1.0, "times_ms": {
             "total wall": {"median": total, "p95": total + 5},
+            "other wall": {"median": total - 3 * each, "p95": total - 3 * each + 1},
             **{f"{k} wall": {"median": each} for k in ("keygen", "encaps", "decaps")}}}
     combined = {"backend": "openssl", "image_id": "sha256:" + "a" * 64, "base_image": "python@sha256:" + "b" * 64,
                 "versions": ["Python 3.12"], "trials": 5, "warmup": 1, "conditions": {
                     "baseline": {"netem": "none", "summary": summary(30, 9)},
                     "delay-20ms": {"netem": "delay 20ms", "summary": summary(147, 9)}}}
     rows = [line.split() for line in netem_table(combined).splitlines() if line.startswith(("  baseline", "  delay-"))]
-    assert rows[0] == ["baseline", "none", "5/0/0", "30", "35", "27", "3"]
-    assert rows[1] == ["delay-20ms", "delay", "20ms", "5/0/0", "147", "152", "27", "120"]
+    assert rows[0] == ["baseline", "none", "5/0/0", "30", "35", "27", "3", "4"]
+    assert rows[1] == ["delay-20ms", "delay", "20ms", "5/0/0", "147", "152", "27", "120", "121"]
 
 
 def test_server_log_is_folded_into_a_loaded_report():
