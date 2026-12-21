@@ -12,15 +12,20 @@ src/cipherlab/
   frontend/           Lexer, parser, AST
   compiler/           Semantic checks and translation
   runtime/            Executes compiled algorithms
-  algorithms/         Algorithm interfaces and library adapters
-  simulation/         Client/server communication flow
+  algorithms/         Algorithm descriptions (operations, input/output names and sizes)
+  backends/           Uniform backend interface; DSL and OpenSSL implementations of ML-KEM
+  conformance/        Reference tests: ACVP vectors -> match report
+  simulation/         Client/server experiment over TCP, measurements, network conditions
   benchmarking/       Timing, memory and throughput measurements
+  demo.py             The end-to-end demo (`cipherlab demo`)
 tests/
   unit/               Unit tests
   integration/        End-to-end tests
   reference/          Checks against known reference outputs (test vectors)
   fixtures/           Shared test data
+docker/               Pinned image for the network-conditions experiment
 benchmark_configs/    Benchmark configuration files
+benchmark_results/    Reports written by the experiments (not committed)
 scripts/              Helper scripts
 ```
 
@@ -57,3 +62,121 @@ cipherlab run examples/ml_kem/ml_kem_768.cdsl --algorithm KeyGen --input-hex d=0
 It is checked against NIST's ACVP test vectors. `pytest` runs a few of them; `pytest -m ""` runs all 80, which takes about a minute.
 
 The language itself (types, operators, statements) is described in [docs/dsl-spec.md](docs/dsl-spec.md).
+
+## Testing implementations and running experiments
+
+Every implementation of an algorithm is wrapped as a *backend* with the same interface
+(`src/cipherlab/backends/base.py`), so the reference tests and the experiments below run
+unchanged on any of them. For ML-KEM-768 there are two:
+
+| `--backend` | Implementation | Needs |
+|---|---|---|
+| `dsl` (default) | `examples/ml_kem/ml_kem_768.cdsl`, run by the cipherLab interpreter (1-2 s per operation) | nothing extra |
+| `openssl` | OpenSSL 3.5+ command-line tool, the reference implementation | `openssl` 3.5 or newer on `PATH`, or its path in the `CIPHERLAB_OPENSSL` environment variable (Git for Windows ships one in `C:\Program Files\Git\ucrt64\bin`) |
+
+Reports never contain secret values (private keys, shared keys, random inputs), only names,
+sizes, positions, times and counts.
+
+### Reference tests: the match report
+
+```
+cipherlab conformance --backend dsl -v
+cipherlab conformance --backend openssl --json report.json
+```
+
+Runs NIST's ACVP test cases for ML-KEM-768 (`tests/fixtures/ml_kem_768_acvp.json`, taken from
+ACVP-Server v1.1.0.44) through the backend and compares every output byte for byte. Each case gets
+one status:
+
+| Status | Meaning |
+|---|---|
+| `match` | known-answer case: every output equals NIST's |
+| `behaviour passed` | case built from bad input (a modified ciphertext), handled as FIPS 203 requires: no error, the implicit-rejection key |
+| `failed` | different output or an error; the report names the field and, for public fields, the first differing byte |
+| `not tested` | the backend has no such operation yet (the key-check cases), or the case was left out with `--limit N` |
+
+Expected result for both backends: 55 match, 5 behaviour passed, 0 failed, 20 not tested.
+`--limit 2` runs two cases per group for a quick check. The exit code is 0 when nothing failed.
+
+### Client-server experiment
+
+```
+cipherlab simulate --backend dsl -v
+cipherlab simulate --backend openssl --trials 100 --seed 7 --json results.json
+```
+
+Starts a server process and runs key exchanges over TCP: the client generates a key pair and
+sends `ek`; the server encapsulates and sends back `c`; the client decapsulates; then the client
+sends a hash of its key and the server confirms it has the same one (the key itself is never sent).
+
+Each trial records wall-clock time (`perf_counter_ns`) and CPU time (`process_time_ns`) of every
+operation and of the whole exchange, bytes in each direction, and a status: `completed`, `failed`
+or `timed out`. The summary gives the success rate and the median and 95th percentile of each time.
+
+| Option | Default | |
+|---|---|---|
+| `--trials N` | 30 | measured trials |
+| `--warmup N` | 1 | first trials run but left out of the statistics |
+| `--seed N` | none (`os.urandom`) | derive d, z and m from a seed, so a run can be repeated exactly |
+| `--timeout S` | 60 | seconds to wait for each message before a trial counts as timed out |
+| `--memory` | off | also measure peak memory with `tracemalloc`; makes Python about 3x slower, so compare times only from runs without it |
+
+To run the server on another machine, start it there and point the client at it:
+
+```
+cipherlab serve --backend dsl --host 0.0.0.0 --port 5000
+cipherlab simulate --backend dsl --connect SERVER-ADDRESS:5000 --stop-server
+```
+
+Notes on the numbers: on Windows the CPU clock moves in steps of about 15.6 ms (the report prints
+the measured step); the `openssl` backend starts an `openssl` process per operation, so its work is
+in wall time but not in this process's CPU time.
+
+### Network conditions (Docker)
+
+```
+cipherlab netem --backend openssl -v
+cipherlab netem --backend dsl --conditions baseline,delay-100ms,loss-10% --trials 30
+cipherlab netem --backend openssl --conditions "baseline,mine=delay 30ms loss 1%"
+```
+
+Needs Docker Desktop (with WSL2 on Windows) running. Builds the image in
+`docker/simulation.Dockerfile` (base pinned by digest: Python 3.12, OpenSSL 3.5.10), starts a server
+container and a client container on their own network, applies `tc netem` to the traffic each one
+sends, and runs the client-server experiment once per condition. A condition therefore applies once
+in each direction: `delay 20ms` means a round trip of 40 ms.
+
+Built-in conditions: `baseline`, `delay-20ms`, `delay-100ms`, `jitter-50ms` (50 ms +/- 20 ms),
+`loss-2%`, `loss-10%`, `rate-256kbit`; or `NAME=NETEM-ARGS` for your own. Results go to
+`benchmark_results/netem-<backend>-<time>/`: a report per condition plus `combined.txt`, a table with
+the median and p95 exchange time and the part of each exchange that was not computing (network,
+resending, set-up). Each report records the image id, software versions and the netem settings
+actually installed. All 7 conditions with 30 trials take about 2 minutes with `openssl` and about
+16 minutes with `dsl`.
+
+### The demo
+
+```
+cipherlab demo --pause
+```
+
+One command from the specification to the report: (1) compile the ML-KEM-768 spec and list its
+blocks, (2) show the backend and its operations, (3) the match report, (4) the client-server
+experiment, (5) the network-conditions table. Everything is saved in
+`benchmark_results/demo-<backend>-<time>/` with a `summary.md` that also records the git commit and
+versions.
+
+| Option | |
+|---|---|
+| (none) | quick: 2 NIST cases per group, 5 exchanges; about 30 s with `dsl`. Step 5 shows the latest saved `cipherlab netem` run |
+| `--pause` | wait for Enter between steps |
+| `--full` | all NIST cases and 30 exchanges |
+| `--network` | run three conditions live in Docker (baseline, 100 ms delay, 10% loss) |
+| `--backend openssl` | the same demo with OpenSSL, in a few seconds |
+
+### Tests
+
+`pytest` runs the fast tests (about 240, under a minute). Tests that need OpenSSL are skipped when it
+is not found. `pytest -m slow` runs only the slow ones: all NIST vectors on the DSL, the full match
+report and client-server run on the DSL, and a Docker test that checks 20 ms of delay adds three
+round trips (skipped when Docker is not running). `pytest -m ""` runs everything.
