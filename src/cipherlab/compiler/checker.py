@@ -7,7 +7,7 @@ the same AST plus
   ``let``, assignment target, return, constant and parameter), and
 * a table saying which function definition each call refers to.
 
-Later stages (the runtime today, the IR lowering later) read these tables
+Later stages (the translation to Python and the interpreter) read these tables
 instead of recomputing anything.
 
 A program can be syntactically valid and still be rejected here, for example
@@ -105,6 +105,8 @@ class CheckedModule:
     types: dict[Node, Type]
     call_targets: dict[Call, FnDef]
     algorithms: dict[str, CheckedAlgorithm]
+    # For later stages to keep what they derive from this module, such as generated code.
+    cache: dict[str, object] = field(default_factory=dict, compare=False, repr=False)
 
     def algorithm(self, name: str | None = None) -> CheckedAlgorithm:
         """The algorithm called ``name``; the name may be omitted when there is only one."""

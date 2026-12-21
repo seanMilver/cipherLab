@@ -1,4 +1,4 @@
-"""The real experiment: server in its own process, ML-KEM-768 from OpenSSL (fast) or the DSL (slow)."""
+"""The real experiment: server in its own process, ML-KEM-768 from OpenSSL or the DSL."""
 
 import json
 
@@ -30,7 +30,6 @@ def test_cli_simulate(capsys, tmp_path):
     assert len(json.loads(out.read_text())["trials"]) == 3   # 2 measured + 1 warm-up
 
 
-@pytest.mark.slow
 def test_dsl_experiment():
     report = run_experiment("dsl", trials=1, warmup=0, seed=1)
     assert report.summary["success_rate"] == 1.0

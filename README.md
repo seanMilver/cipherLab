@@ -10,7 +10,7 @@ examples/             Example cipherLab programs
 src/cipherlab/
   cli/                Command-line interface
   frontend/           Lexer, parser, AST
-  compiler/           Semantic checks and translation
+  compiler/           Semantic checks and translation to Python
   runtime/            Executes compiled algorithms
   algorithms/         Algorithm descriptions (operations, input/output names and sizes)
   backends/           Uniform backend interface; DSL and OpenSSL implementations of ML-KEM
@@ -59,7 +59,11 @@ The main example is [examples/ml_kem/ml_kem_768.cdsl](examples/ml_kem/ml_kem_768
 cipherlab run examples/ml_kem/ml_kem_768.cdsl --algorithm KeyGen --input-hex d=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f --input-hex z=202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f
 ```
 
-It is checked against NIST's ACVP test vectors. `pytest` runs a few of them; `pytest -m ""` runs all 80, which takes about a minute.
+It is checked against NIST's ACVP test vectors. `pytest` runs all 80 of them.
+
+Programs are translated to Python functions the first time they run
+(`src/cipherlab/compiler/pygen.py`). The original interpreter is still there as the reference for
+testing the translation; it is about 150 times slower.
 
 The language itself (types, operators, statements) is described in [docs/dsl-spec.md](docs/dsl-spec.md).
 
@@ -67,11 +71,12 @@ The language itself (types, operators, statements) is described in [docs/dsl-spe
 
 Every implementation of an algorithm is wrapped as a *backend* with the same interface
 (`src/cipherlab/backends/base.py`), so the reference tests and the experiments below run
-unchanged on any of them. For ML-KEM-768 there are two:
+unchanged on any of them. For ML-KEM-768 there are three:
 
 | `--backend` | Implementation | Needs |
 |---|---|---|
-| `dsl` (default) | `examples/ml_kem/ml_kem_768.cdsl`, run by the cipherLab interpreter (1-2 s per operation) | nothing extra |
+| `dsl` (default) | `examples/ml_kem/ml_kem_768.cdsl`, translated to Python (4-7 ms per operation) | nothing extra |
+| `interpreter` | the same program on the slow reference interpreter (0.6-1 s per operation) | nothing extra |
 | `openssl` | OpenSSL 3.5+ command-line tool, the reference implementation | `openssl` 3.5 or newer on `PATH`, or its path in the `CIPHERLAB_OPENSSL` environment variable (Git for Windows ships one in `C:\Program Files\Git\ucrt64\bin`) |
 
 Reports never contain secret values (private keys, shared keys, random inputs), only names,
@@ -151,8 +156,8 @@ Built-in conditions: `baseline`, `delay-20ms`, `delay-100ms`, `jitter-50ms` (50 
 `benchmark_results/netem-<backend>-<time>/`: a report per condition plus `combined.txt`, a table with
 the median and p95 exchange time and the part of each exchange that was not computing (network,
 resending, set-up). Each report records the image id, software versions and the netem settings
-actually installed. All 7 conditions with 30 trials take about 2 minutes with `openssl` and about
-16 minutes with `dsl`.
+actually installed. All 7 conditions with 30 trials take about 2 minutes with
+`openssl` or `dsl`.
 
 ### The demo
 
@@ -168,7 +173,7 @@ versions.
 
 | Option | |
 |---|---|
-| (none) | quick: 2 NIST cases per group, 5 exchanges; about 30 s with `dsl`. Step 5 shows the latest saved `cipherlab netem` run |
+| (none) | quick: 2 NIST cases per group, 5 exchanges; a few seconds. Step 5 shows the latest saved `cipherlab netem` run |
 | `--pause` | wait for Enter between steps |
 | `--full` | all NIST cases and 30 exchanges |
 | `--network` | run three conditions live in Docker (baseline, 100 ms delay, 10% loss) |
@@ -176,7 +181,7 @@ versions.
 
 ### Tests
 
-`pytest` runs the fast tests (about 240, under a minute). Tests that need OpenSSL are skipped when it
-is not found. `pytest -m slow` runs only the slow ones: all NIST vectors on the DSL, the full match
-report and client-server run on the DSL, and a Docker test that checks 20 ms of delay adds three
-round trips (skipped when Docker is not running). `pytest -m ""` runs everything.
+`pytest` runs the fast tests (about 520, under a minute). Tests that need OpenSSL are skipped when it
+is not found. `pytest -m slow` runs only the slow ones: the remaining NIST vectors on the
+interpreter, and a Docker test that checks 20 ms of delay adds three round trips (skipped when
+Docker is not running). `pytest -m ""` runs everything.

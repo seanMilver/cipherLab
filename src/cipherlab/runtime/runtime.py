@@ -1,6 +1,10 @@
-"""Interpreter for checked cipherLab programs.
+"""Runs checked cipherLab programs, with one of two engines.
 
-It walks the checked AST and takes everything it needs from the checker's
+``python`` (the default) translates the program to Python functions once and runs those;
+see :mod:`cipherlab.compiler.pygen`. ``interpreter``, defined in this file, is much slower
+but follows the language rules one by one, so the tests use it to check the translation.
+
+The interpreter walks the checked AST and takes everything it needs from the checker's
 tables: the type of each node (literal widths, the target of ``split``,
 conversions at ``let``/return/call boundaries) and which function each call
 refers to. It never re-derives types itself.
@@ -22,11 +26,15 @@ from cipherlab.frontend.ast import (
     SeqLit, Slice, SliceFrom, Stmt, UnOp, UnOpKind, Var, While,
 )
 
+from .compiled import compiled
 from .values import ExecutionError, Value, Word, convert, decode, encode, from_bits, to_bits
 
-__all__ = ["DEFAULT_PRIMITIVES", "ExecutionError", "Primitive", "execute"]
+__all__ = ["DEFAULT_ENGINE", "DEFAULT_PRIMITIVES", "ENGINES", "ExecutionError", "Primitive", "execute"]
 
 Primitive = Callable[..., bytes]
+
+ENGINES = ("python", "interpreter")
+DEFAULT_ENGINE = "python"
 
 
 DEFAULT_PRIMITIVES: dict[str, Primitive] = {
@@ -143,6 +151,23 @@ def _take(container: Value, start: int, end: int) -> Value:
     return container[start:end]
 
 
+def _call_primitive(primitives: Mapping[str, Primitive], name: str, length: int | None, args) -> bytes:
+    """Call a primitive and check that it returned bytes (``length`` of them, when that is known)."""
+    try:
+        primitive = primitives[name]
+    except KeyError:
+        raise ExecutionError(f"Primitive {name!r} was not given to execute()") from None
+    try:
+        result = primitive(*args)
+    except TypeError as exc:
+        raise ExecutionError(f"Invalid arguments for primitive {name!r}: {exc}") from exc
+    if not isinstance(result, bytes):
+        raise ExecutionError(f"Primitive {name!r} returned {type(result).__name__}, expected bytes")
+    if length is not None and len(result) != length:
+        raise ExecutionError(f"Primitive {name!r} returned {len(result)} bytes, expected {length}")
+    return result
+
+
 class _Interpreter:
     def __init__(self, module: CheckedModule, primitives: Mapping[str, Primitive]):
         self.types = module.types
@@ -212,7 +237,7 @@ class _Interpreter:
         if isinstance(expr, Var):
             return env[expr.name] if expr.name in env else self.constants[expr.name]
         if isinstance(expr, SeqLit):
-            return tuple(self.eval(item, env) for item in expr.items)
+            return convert(tuple(self.eval(item, env) for item in expr.items), t)
 
         if isinstance(expr, UnOp):
             operand = convert(self.eval(expr.operand, env), t)
@@ -230,12 +255,12 @@ class _Interpreter:
             return _get_item(self.eval(expr.target, env), _number(self.eval(expr.index, env)))
 
         if isinstance(expr, Slice):
-            start, end = _number(self.eval(expr.start, env)), _number(self.eval(expr.end, env))
-            return _take(self.eval(expr.target, env), start, end)
+            target = self.eval(expr.target, env)
+            return _take(target, _number(self.eval(expr.start, env)), _number(self.eval(expr.end, env)))
 
         if isinstance(expr, SliceFrom):
-            start = _number(self.eval(expr.start, env))
-            return _take(self.eval(expr.target, env), start, start + t.length)
+            target, start = self.eval(expr.target, env), _number(self.eval(expr.start, env))
+            return _take(target, start, start + t.length)
 
         raise ExecutionError(f"Cannot evaluate {type(expr).__name__}")  # pragma: no cover
 
@@ -292,24 +317,12 @@ class _Interpreter:
         return self.call_primitive(expr, t, env)
 
     def call_primitive(self, expr: Call, t: Type, env: dict[str, Value]) -> Value:
-        name = expr.func
-        try:
-            primitive = self.primitives[name]
-        except KeyError:
-            raise ExecutionError(f"Primitive {name!r} was not given to execute()") from None
         arguments = []
         for arg in expr.args:
             value, arg_type = self.eval(arg, env), self.types[arg]
             arguments.append(encode(value, arg_type) if is_bytes_like(arg_type) else _number(value))
-        try:
-            result = primitive(*arguments)
-        except TypeError as exc:
-            raise ExecutionError(f"Invalid arguments for primitive {name!r}: {exc}") from exc
-        if not isinstance(result, bytes):
-            raise ExecutionError(f"Primitive {name!r} returned {type(result).__name__}, expected bytes")
-        if isinstance(t, SeqT) and len(result) != t.length:
-            raise ExecutionError(f"Primitive {name!r} returned {len(result)} bytes, expected {t.length}")
-        return convert(result, t)
+        length = t.length if isinstance(t, SeqT) else None
+        return convert(_call_primitive(self.primitives, expr.func, length, arguments), t)
 
 
 def execute(
@@ -317,6 +330,7 @@ def execute(
     inputs: Mapping[str, bytes],
     primitives: Mapping[str, Primitive] | None = None,
     algorithm: str | None = None,
+    engine: str | None = None,
 ) -> dict[str, bytes]:
     """Run one algorithm on byte-string inputs and return its outputs by name.
 
@@ -324,8 +338,11 @@ def execute(
     returns; ``algorithm`` picks one when the file defines several. Each input
     is decoded into its declared type (``[16][8]`` needs exactly 16 bytes,
     ``[32]`` needs 4 bytes, big-endian) and each output is encoded back to
-    bytes the same way.
+    bytes the same way. ``engine`` is one of :data:`ENGINES`.
     """
+    engine = engine or DEFAULT_ENGINE
+    if engine not in ENGINES:
+        raise ValueError(f"unknown engine {engine!r}; choose one of: {', '.join(ENGINES)}")
     if isinstance(program, CheckedAlgorithm):
         raise TypeError("execute() takes the CheckedModule returned by compile_source; "
                         "select the algorithm with algorithm=...")
@@ -340,15 +357,16 @@ def execute(
             details.append(f"unexpected inputs: {', '.join(extra)}")
         raise ExecutionError("; ".join(details))
 
-    env: dict[str, Value] = {}
-    for name, input_type in target.input_types.items():
+    for name in target.input_types:
         if not isinstance(inputs[name], bytes):
             raise ExecutionError(f"Input {name!r} must be bytes")
-        env[name] = decode(inputs[name], input_type, f"Input {name!r}")
-
     registry = dict(DEFAULT_PRIMITIVES)
     if primitives:
         registry.update(primitives)
+    if engine == "python":
+        return compiled(program).run(target, inputs, registry, _call_primitive)
+
+    env = {name: decode(inputs[name], t, f"Input {name!r}") for name, t in target.input_types.items()}
     result = _Interpreter(program, registry).run_body(target.ast.body, env)
     values = (result,) if len(target.outputs) == 1 else result
     return {name: encode(value, t) for (name, t), value in zip(target.outputs, values)}

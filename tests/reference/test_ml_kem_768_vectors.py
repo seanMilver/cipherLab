@@ -1,8 +1,8 @@
 """ML-KEM-768 (FIPS 203) written in the DSL, checked against the NIST ACVP vectors.
 
-A run of KeyGen, Encaps or Decaps takes about a second, so only the first two
-vectors of each run by default. The others are marked ``slow``; ``pytest -m ""``
-runs all of them.
+All vectors run on the default engine (the program translated to Python). The interpreter
+needs about a second for each KeyGen, Encaps or Decaps, so it runs only the first two of each
+by default. The others are marked ``slow``; ``pytest -m ""`` runs all of them.
 """
 
 import json
@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from cipherlab.compiler.compiler import compile_source
-from cipherlab.runtime.runtime import execute
+from cipherlab.runtime.runtime import ENGINES, execute
 
 ROOT = Path(__file__).parents[2]
 VECTORS = json.loads((ROOT / "tests" / "fixtures" / "ml_kem_768_acvp.json").read_text(encoding="utf-8"))
@@ -23,16 +23,17 @@ def ml_kem():
 
 
 def cases(group: str, fast: int | None = None):
-    """The vectors of a group; those after the first ``fast`` ones are marked slow."""
+    """Every vector of a group on each engine; the interpreter's after the first ``fast`` are marked slow."""
     return [
-        pytest.param(case, id=f"tc{case['tcId']}",
-                     marks=[pytest.mark.slow] if fast is not None and i >= fast else [])
-        for i, case in enumerate(VECTORS[group])
+        pytest.param(engine, case, id=f"{engine}-tc{case['tcId']}",
+                     marks=[pytest.mark.slow] if engine == "interpreter" and fast is not None and i >= fast else [])
+        for engine in ENGINES for i, case in enumerate(VECTORS[group])
     ]
 
 
-def run(module, algorithm: str, case: dict, *inputs: str) -> dict[str, str]:
-    outputs = execute(module, {name: bytes.fromhex(case[name]) for name in inputs}, algorithm=algorithm)
+def run(module, engine: str, algorithm: str, case: dict, *inputs: str) -> dict[str, str]:
+    outputs = execute(module, {name: bytes.fromhex(case[name]) for name in inputs}, algorithm=algorithm,
+                      engine=engine)
     return {name: value.hex().upper() for name, value in outputs.items()}
 
 
@@ -45,26 +46,26 @@ def test_vector_file_is_complete():
         "valid decapsulation", "modified ciphertext"}
 
 
-@pytest.mark.parametrize("case", cases("keyGen", fast=2))
-def test_keygen(ml_kem, case):
-    assert run(ml_kem, "KeyGen", case, "d", "z") == {"ek": case["ek"], "dk": case["dk"]}
+@pytest.mark.parametrize("engine, case", cases("keyGen", fast=2))
+def test_keygen(ml_kem, engine, case):
+    assert run(ml_kem, engine, "KeyGen", case, "d", "z") == {"ek": case["ek"], "dk": case["dk"]}
 
 
-@pytest.mark.parametrize("case", cases("encapsulation", fast=2))
-def test_encaps(ml_kem, case):
-    assert run(ml_kem, "Encaps", case, "ek", "m") == {"k": case["k"], "c": case["c"]}
+@pytest.mark.parametrize("engine, case", cases("encapsulation", fast=2))
+def test_encaps(ml_kem, engine, case):
+    assert run(ml_kem, engine, "Encaps", case, "ek", "m") == {"k": case["k"], "c": case["c"]}
 
 
-@pytest.mark.parametrize("case", cases("decapsulation", fast=2))
-def test_decaps(ml_kem, case):
-    assert run(ml_kem, "Decaps", case, "dk", "c") == {"k": case["k"]}
+@pytest.mark.parametrize("engine, case", cases("decapsulation", fast=2))
+def test_decaps(ml_kem, engine, case):
+    assert run(ml_kem, engine, "Decaps", case, "dk", "c") == {"k": case["k"]}
 
 
-@pytest.mark.parametrize("case", cases("encapsulationKeyCheck"))
-def test_encapsulation_key_check(ml_kem, case):
-    assert run(ml_kem, "CheckEncapsKey", case, "ek") == {"valid": "01" if case["testPassed"] else "00"}
+@pytest.mark.parametrize("engine, case", cases("encapsulationKeyCheck"))
+def test_encapsulation_key_check(ml_kem, engine, case):
+    assert run(ml_kem, engine, "CheckEncapsKey", case, "ek") == {"valid": "01" if case["testPassed"] else "00"}
 
 
-@pytest.mark.parametrize("case", cases("decapsulationKeyCheck"))
-def test_decapsulation_key_check(ml_kem, case):
-    assert run(ml_kem, "CheckDecapsKey", case, "dk") == {"valid": "01" if case["testPassed"] else "00"}
+@pytest.mark.parametrize("engine, case", cases("decapsulationKeyCheck"))
+def test_decapsulation_key_check(ml_kem, engine, case):
+    assert run(ml_kem, engine, "CheckDecapsKey", case, "dk") == {"valid": "01" if case["testPassed"] else "00"}

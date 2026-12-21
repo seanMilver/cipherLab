@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = argparse.ArgumentParser(prog="cipherlab-server", description="ML-KEM-768 key-exchange server")
     p.add_argument("--backend", choices=MLKEM_BACKENDS, default="dsl")
-    p.add_argument("--source", type=Path, help="DSL source file (dsl backend only)")
+    p.add_argument("--source", type=Path, help="DSL source file (not for openssl)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=0, help="0 = any free port")
     p.add_argument("--log", type=Path, help="write one JSON line per trial here (default: stdout)")

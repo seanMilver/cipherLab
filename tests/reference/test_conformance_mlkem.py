@@ -1,4 +1,4 @@
-"""The full ACVP match report for ML-KEM-768, against OpenSSL (fast) and the DSL (slow)."""
+"""The full ACVP match report for ML-KEM-768, against OpenSSL and the DSL."""
 
 import json
 
@@ -47,7 +47,6 @@ def test_cli_prints_the_report(capsys, tmp_path):
     assert json.loads(out.read_text())["counts"]["match"] == 3
 
 
-@pytest.mark.slow
 def test_dsl_matches_every_vector():
     report = run_suite(DSLBackend(ML_KEM_768, ML_KEM_EXAMPLE, ML_KEM_OPERATIONS), load_mlkem_acvp())
     assert report.counts == EXPECTED

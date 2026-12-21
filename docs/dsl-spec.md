@@ -9,17 +9,29 @@ grammar conflict fails the build.
 ## Pipeline
 
 ```
-source --Lark LALR(1)--> parse tree --Transformer--> AST --checker--> checked AST (+ type table) --> runtime
+source --Lark LALR(1)--> parse tree --Transformer--> AST --checker--> checked AST (+ type table) --pygen--> Python functions --> runtime
 ```
 
 | Stage   | Module                       | Rejects                                                   |
 |---------|------------------------------|-----------------------------------------------------------|
 | Parse   | `frontend/parser.py`         | malformed syntax (`ParseError`)                           |
 | Check   | `compiler/checker.py`        | unknown names, type mismatches, bad assignments (`CompileError`) |
+| Translate | `compiler/pygen.py`        | nothing: every checked program can be translated |
 | Run     | `runtime/runtime.py`         | wrong input sizes, division by zero, missing custom primitives (`ExecutionError`) |
 
-The checker records the semantic type of every expression in a table; the runtime (and a future IR
-lowering) reads types from that table instead of recomputing them.
+The checker records the semantic type of every expression in a table; later stages read types from
+that table instead of recomputing them.
+
+### Two engines
+
+`execute(module, inputs, engine=...)` can run a program in two ways, with the same results and errors:
+
+* `"python"` (default) translates the module to Python functions once and runs those. Words become
+  plain integers and sequences become lists. A mask or an index check is left out only when the range
+  of the value shows that it is not needed, and a list is copied only when two names could share it.
+  `compiled(module).source` in `runtime/compiled.py` is the generated code.
+* `"interpreter"` walks the checked AST. It is about 150 times slower on ML-KEM-768, but follows the
+  rules below one by one, so the tests compare the translation with it.
 
 ## Program structure
 
@@ -66,7 +78,7 @@ table: `const ZETAS: [128][16] = [1, 1729, …]`.
 
 ## Types
 
-| Written            | Meaning                                    | Run-time value |
+| Written            | Meaning                                    | Value in the interpreter |
 |--------------------|--------------------------------------------|----------------|
 | `Bit`              | a single bit (result of comparisons)       | `bool`         |
 | `[n]`              | an n-bit word, e.g. `[32]`                 | `Word`         |

@@ -25,5 +25,5 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-markers = ["slow: the remaining NIST vectors (about a minute); run everything with: pytest -m ''"]
+markers = ["slow: the remaining NIST vectors on the interpreter, and Docker (about a minute); run everything with: pytest -m ''"]
 addopts = "-m 'not slow'"

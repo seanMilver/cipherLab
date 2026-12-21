@@ -1,7 +1,7 @@
 """Compiler driver: source text -> parse -> semantic check.
 
-The next stage described in the design, lowering the checked AST to a typed
-IR, will plug in here; for now the runtime interprets the checked AST.
+The last stage, translating the checked program to Python (:mod:`.pygen`), runs the
+first time the program is executed.
 """
 
 from __future__ import annotations

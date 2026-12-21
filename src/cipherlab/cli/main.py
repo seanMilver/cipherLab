@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from cipherlab import __version__
+from cipherlab.backends.registry import MLKEM_BACKENDS
 from cipherlab.compiler.compiler import CompileError, compile_source
 from cipherlab.frontend.parser import ParseError
 from cipherlab.runtime.runtime import ExecutionError, execute
@@ -147,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
                      help="provide a byte input as hexadecimal; repeat for multiple inputs")
 
     conf = subcommands.add_parser("conformance", help="run NIST ML-KEM-768 vectors and print a match report")
-    conf.add_argument("--backend", choices=["dsl", "openssl"], default="dsl",
+    conf.add_argument("--backend", choices=MLKEM_BACKENDS, default="dsl",
                       help="implementation to test (default: the DSL ML-KEM-768)")
     conf.add_argument("--source", type=Path, help="DSL source file (default: examples/ml_kem/ml_kem_768.cdsl)")
     conf.add_argument("--vectors", type=Path, help="ACVP fixture (default: tests/fixtures/ml_kem_768_acvp.json)")
@@ -156,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     conf.add_argument("-v", "--verbose", action="store_true", help="print each case as it finishes")
 
     sim = subcommands.add_parser("simulate", help="run the ML-KEM-768 client-server experiment over TCP")
-    sim.add_argument("--backend", choices=["dsl", "openssl"], default="dsl",
+    sim.add_argument("--backend", choices=MLKEM_BACKENDS, default="dsl",
                      help="implementation used by client and server (default: the DSL ML-KEM-768)")
     sim.add_argument("--source", type=Path, help="DSL source file (default: examples/ml_kem/ml_kem_768.cdsl)")
     sim.add_argument("--trials", type=int, default=30, help="measured trials (default 30, NFR-03 minimum)")
@@ -170,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     sim.add_argument("-v", "--verbose", action="store_true", help="print each trial as it finishes")
 
     net = subcommands.add_parser("netem", help="run the experiment under network conditions (Docker + tc netem)")
-    net.add_argument("--backend", choices=["dsl", "openssl"], default="dsl")
+    net.add_argument("--backend", choices=MLKEM_BACKENDS, default="dsl")
     net.add_argument("--conditions", metavar="LIST",
                      help="comma-separated names (baseline, delay-20ms, ...) or NAME=NETEM-ARGS; default: all")
     net.add_argument("--trials", type=int, default=30)

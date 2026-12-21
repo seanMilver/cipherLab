@@ -1,7 +1,7 @@
 """Sean's ML-KEM-768 (examples/ml_kem/ml_kem_768.cdsl) connected through the backend interface.
 
 The full ACVP run of the DSL code is in test_ml_kem_768_vectors.py; here we check
-that the interface reaches it correctly, and (slow) that it agrees with OpenSSL.
+that the interface reaches it correctly and that it agrees with OpenSSL.
 """
 
 import hashlib
@@ -12,6 +12,7 @@ from cipherlab.algorithms.mlkem import ML_KEM_768
 from cipherlab.backends import AlgorithmBackend, run_checked
 from cipherlab.backends.dsl import ML_KEM_EXAMPLE, ML_KEM_OPERATIONS, DSLBackend
 from cipherlab.backends.openssl import OpenSSLMLKEM, find_openssl
+from cipherlab.backends.registry import make_mlkem_backend
 
 
 @pytest.fixture(scope="module")
@@ -35,7 +36,14 @@ def test_keygen_acvp_known_answer(dsl):
     assert hashlib.sha256(out["dk"]).hexdigest() == "c9080ab64d442e821563837d4212f611ee0f7cdeca271e7f9623a4c7dd2c5a6a"
 
 
-@pytest.mark.slow
+def test_interpreter_is_the_same_program_on_the_other_engine(dsl):
+    slow = make_mlkem_backend("interpreter")
+    assert slow.info.engine.startswith("cipherlab-interpreter") and dsl.info.engine.startswith("cipherlab-python")
+    assert slow.info.version == dsl.info.version
+    seeds = {"d": bytes(range(32)), "z": bytes(32)}
+    assert run_checked(slow, "keygen", seeds) == run_checked(dsl, "keygen", seeds)
+
+
 @pytest.mark.skipif(find_openssl() is None, reason="OpenSSL 3.5+ not available")
 def test_agrees_with_openssl_including_implicit_rejection(dsl):
     # Differential check (review: "differential comparison"); ACVP stays the judge.

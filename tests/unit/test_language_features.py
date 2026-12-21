@@ -10,7 +10,14 @@ from cipherlab.compiler.compiler import CompileError, compile_source
 from cipherlab.compiler.types import BYTES, SeqT, word
 from cipherlab.frontend.ast import ConstDecl, FnDef, LetTuple, SliceFrom, TupleType
 from cipherlab.frontend.parser import parse
+from cipherlab.runtime import runtime
 from cipherlab.runtime.runtime import DEFAULT_PRIMITIVES, ExecutionError, execute
+
+@pytest.fixture(autouse=True, params=runtime.ENGINES)
+def engine(request, monkeypatch):
+    """Every test in this file runs on both engines."""
+    monkeypatch.setattr(runtime, "DEFAULT_ENGINE", request.param)
+
 
 BYTE = word(8)
 

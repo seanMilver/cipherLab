@@ -20,6 +20,7 @@ from typing import Mapping
 import cipherlab
 from cipherlab.compiler.compiler import CheckedAlgorithm, CompileError, compile_source
 from cipherlab.compiler.types import BYTES, bit_size
+from cipherlab.runtime.compiled import compiled
 from cipherlab.runtime.runtime import execute
 from cipherlab.runtime.values import ExecutionError
 
@@ -39,7 +40,7 @@ class SpecMismatchError(BackendError):
 
 
 class DSLBackend:
-    """An :class:`AlgorithmBackend` whose operations run on the cipherLab interpreter."""
+    """An :class:`AlgorithmBackend` whose operations are written in cipherLab."""
 
     def __init__(
         self,
@@ -48,11 +49,13 @@ class DSLBackend:
         operations: Mapping[str, str],
         *,
         version: str = "",
+        engine: str = "python",
     ):
         """
         ``source`` is a ``.cdsl`` path (or the source text itself);
         ``operations`` maps operation name -> algorithm block name,
-        e.g. ``{"keygen": "KeyGen"}``.
+        e.g. ``{"keygen": "KeyGen"}``. ``engine`` is "python" (translated to
+        Python functions, fast) or "interpreter" (the slow reference).
         """
         self.spec = spec
         text, self._source_name = _read(source)
@@ -61,11 +64,14 @@ class DSLBackend:
             raise SpecMismatchError(f"no algorithm block given for operation(s): {', '.join(missing)}")
         self._module = compile_source(text)  # ParseError / CompileError propagate with line info
         self._blocks = {op: self._connect(spec.operation(op), name) for op, name in operations.items()}
+        self._engine = engine
+        if engine == "python":
+            compiled(self._module)           # translate now, so the first run is not slower
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         self.info = BackendInfo(
             name="cipherlab-dsl",
             version=version or f"build-{digest[:7]}",
-            engine=f"cipherlab-interpreter {cipherlab.__version__}",
+            engine=f"cipherlab-{engine} {cipherlab.__version__}",
             details={
                 "source": f"{self._source_name} sha256:{digest[:12]}",
                 **{op: block for op, block in operations.items()},
@@ -76,7 +82,7 @@ class DSLBackend:
         op = self.spec.operation(operation)
         op.check_inputs(inputs)
         try:
-            outputs = execute(self._module, dict(inputs), algorithm=self._blocks[operation])
+            outputs = execute(self._module, dict(inputs), algorithm=self._blocks[operation], engine=self._engine)
         except ExecutionError as exc:
             raise BackendError(f"{operation}: runtime error: {exc}") from exc
         op.check_outputs(outputs)

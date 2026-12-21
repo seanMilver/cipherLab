@@ -1,7 +1,14 @@
 import pytest
 
 from cipherlab.compiler.compiler import compile_source
+from cipherlab.runtime import runtime
 from cipherlab.runtime.runtime import ExecutionError, execute
+
+@pytest.fixture(autouse=True, params=runtime.ENGINES)
+def engine(request, monkeypatch):
+    """Every test in this file runs on both engines."""
+    monkeypatch.setattr(runtime, "DEFAULT_ENGINE", request.param)
+
 
 SHA3 = """
 algorithm Sha3Digest {
