@@ -144,9 +144,10 @@ class OpenSSLMLKEM:
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         except (OSError, subprocess.SubprocessError) as exc:
-            raise BackendError(f"could not run OpenSSL: {exc}") from exc
+            # Not str(exc): a timeout message repeats the command line, which holds secret seeds.
+            raise BackendError(f"could not run OpenSSL {args[0]}: {type(exc).__name__}") from None
         if proc.returncode != 0:
-            # Only the first line: OpenSSL errors never contain key material, but keep reports short.
+            # Only the last line: OpenSSL errors never contain key material, but keep reports short.
             reason = (proc.stderr.strip().splitlines() or ["unknown error"])[-1]
             error = InvalidInputError if bad_input else BackendError
             raise error(f"OpenSSL {args[0]} rejected the operation: {reason}")
