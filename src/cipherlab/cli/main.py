@@ -46,17 +46,12 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
 def _conformance(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     """Run the ML-KEM-768 ACVP vectors against one implementation and print the match report."""
-    from cipherlab.algorithms.mlkem import ML_KEM_768
     from cipherlab.backends import BackendError
+    from cipherlab.backends.registry import make_mlkem_backend
     from cipherlab.conformance import load_mlkem_acvp, run_suite
 
     try:
-        if args.backend == "openssl":
-            from cipherlab.backends.openssl import OpenSSLMLKEM
-            backend = OpenSSLMLKEM("ML-KEM-768")
-        else:
-            from cipherlab.backends.dsl import ML_KEM_EXAMPLE, ML_KEM_OPERATIONS, DSLBackend
-            backend = DSLBackend(ML_KEM_768, args.source or ML_KEM_EXAMPLE, ML_KEM_OPERATIONS)
+        backend = make_mlkem_backend(args.backend, args.source)
         suite = load_mlkem_acvp(args.vectors) if args.vectors else load_mlkem_acvp()
     except (OSError, ValueError, BackendError, ParseError, CompileError) as exc:
         parser.exit(2, f"cipherlab: error: {exc}\n")
@@ -70,6 +65,33 @@ def _conformance(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
         report.write_json(args.json)
         print(f"report written to {args.json}")
     return 0 if report.ok else 1
+
+
+def _simulate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """Run the ML-KEM-768 client-server experiment and print its summary."""
+    from cipherlab.backends import BackendError
+    from cipherlab.simulation.experiment import run_experiment
+
+    connect = None
+    if args.connect:
+        host, _, port = args.connect.rpartition(":")
+        connect = (host, int(port))
+
+    def progress(r: dict) -> None:
+        label = "warm-up" if r["warmup"] else "trial"
+        print(f"  {label} {r['trial']:<4} {r['status']:<10} {r['total']['wall_ns'] / 1e6:9.1f} ms", flush=True)
+
+    try:
+        report = run_experiment(args.backend, trials=args.trials, warmup=args.warmup, seed=args.seed,
+                                timeout=args.timeout, memory=args.memory, source=args.source,
+                                connect=connect, progress=progress if args.verbose else None)
+    except (OSError, ValueError, RuntimeError, BackendError, ParseError, CompileError) as exc:
+        parser.exit(2, f"cipherlab: error: {exc}\n")
+    print(report.to_text())
+    if args.json:
+        report.write_json(args.json)
+        print(f"results written to {args.json}")
+    return 0 if report.summary["success_rate"] == 1.0 else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -93,7 +115,31 @@ def main(argv: list[str] | None = None) -> int:
     conf.add_argument("--json", type=Path, metavar="FILE", help="also write the full report as JSON")
     conf.add_argument("-v", "--verbose", action="store_true", help="print each case as it finishes")
 
+    sim = subcommands.add_parser("simulate", help="run the ML-KEM-768 client-server experiment over TCP")
+    sim.add_argument("--backend", choices=["dsl", "openssl"], default="dsl",
+                     help="implementation used by client and server (default: the DSL ML-KEM-768)")
+    sim.add_argument("--source", type=Path, help="DSL source file (default: examples/ml_kem/ml_kem_768.cdsl)")
+    sim.add_argument("--trials", type=int, default=30, help="measured trials (default 30, NFR-03 minimum)")
+    sim.add_argument("--warmup", type=int, default=1, help="extra first trials left out of the statistics")
+    sim.add_argument("--seed", type=int, help="derive d, z, m from this seed (repeatable) instead of os.urandom")
+    sim.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for each message (NFR-04)")
+    sim.add_argument("--memory", action="store_true", help="also measure peak memory (slower)")
+    sim.add_argument("--connect", metavar="HOST:PORT", help="use a server that is already running")
+    sim.add_argument("--json", type=Path, metavar="FILE", help="also write every trial as JSON")
+    sim.add_argument("-v", "--verbose", action="store_true", help="print each trial as it finishes")
+
+    subcommands.add_parser("serve", help="run only the server (see: cipherlab serve --help)", add_help=False)
+
+    if argv is None:
+        import sys
+        argv = sys.argv[1:]
+    if argv[:1] == ["serve"]:
+        from cipherlab.simulation.server import main as serve_main
+        return serve_main(argv[1:])
+
     args = parser.parse_args(argv)
+    if args.command == "simulate":
+        return _simulate(args, sim)
     if args.command == "run":
         return _run(args, run)
     if args.command == "conformance":
