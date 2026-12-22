@@ -167,6 +167,7 @@ def run_netem(backend: str = "dsl", conditions: dict[str, str] | None = None, *,
             report = run_condition(name, netem, out, backend=backend, trials=trials, warmup=warmup,
                                    seed=seed, timeout=timeout, echo=echo)
             combined["conditions"][name] = {"netem": netem or "none", "summary": report.summary}
+            combined.setdefault("implementation", report.setup.get("client", {}))
             (out / "combined.json").write_text(json.dumps(combined, indent=2), encoding="utf-8")
     finally:
         _docker("rm", "-f", SERVER, check=False)
@@ -189,10 +190,18 @@ def rebuild(out: Path) -> dict:
     return combined
 
 
+def _implementation(combined: dict) -> str:
+    info = combined.get("implementation") or {}
+    if not info:
+        return "not recorded (run made before 22.12)"
+    return f"{info.get('name')} {info.get('version')} ({info.get('engine')})"
+
+
 def netem_table(combined: dict) -> str:
     """One line per condition: outcome, exchange time, and how much of it was not computing."""
     lines = [
         f"Client-server experiment under network conditions: ML-KEM-768, backend {combined['backend']}",
+        f"  implementation : {_implementation(combined)}",
         f"  image          : {combined['image_id'][:19]} from {combined['base_image'][:26]}...",
         f"  software       : {', '.join(combined['versions'])}",
         f"  trials         : {combined['trials']} per condition (+{combined['warmup']} warm-up)",

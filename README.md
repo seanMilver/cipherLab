@@ -173,7 +173,7 @@ versions.
 
 | Option | |
 |---|---|
-| (none) | quick: 2 NIST cases per group, 5 exchanges; a few seconds. Step 5 shows the latest saved `cipherlab netem` run |
+| (none) | quick: 2 NIST cases per group, 5 exchanges; a few seconds. Step 5 shows the latest saved `cipherlab netem` run made with the same engine |
 | `--pause` | wait for Enter between steps |
 | `--full` | all NIST cases and 30 exchanges |
 | `--network` | run three conditions live in Docker (baseline, 100 ms delay, 10% loss) |

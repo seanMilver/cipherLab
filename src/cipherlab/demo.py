@@ -40,6 +40,23 @@ def _git_commit() -> str:
         return "unknown"
 
 
+def _saved_network_run(backend: str, engine: str) -> Path | None:
+    """The latest saved `cipherlab netem` run measured with this exact engine.
+
+    Runs from before the engine was recorded, or with another engine (e.g. the old
+    interpreter), are skipped so the demo never shows numbers from a different engine.
+    """
+    import json
+    for folder in sorted((ROOT / "benchmark_results").glob(f"netem-{backend}-*"), reverse=True):
+        try:
+            data = json.loads((folder / "combined.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if data.get("implementation", {}).get("engine") == engine and (folder / "combined.txt").exists():
+            return folder
+    return None
+
+
 def run_demo(backend: str = "dsl", *, full: bool = False, network: bool = False, out: Path | None = None,
              pause: bool = False, say: Callable[[str], None] = print) -> tuple[bool, Path]:
     """Run the demo; returns (everything passed, folder with the reports)."""
@@ -152,9 +169,10 @@ def run_demo(backend: str = "dsl", *, full: bool = False, network: bool = False,
     else:
         step("The same exchange under network conditions (Docker + tc netem)",
              "Not run live (add --network); showing the latest saved full run instead.")
-        saved = sorted((ROOT / "benchmark_results").glob(f"netem-{backend}-*/combined.txt"))
-        table = saved[-1].read_text(encoding="utf-8") if saved else "  no saved run yet: cipherlab netem --backend " + backend
-        source = f"saved run {saved[-1].parent.name}" if saved else "none"
+        saved = _saved_network_run(backend, impl.info.engine)
+        table = (saved / "combined.txt").read_text(encoding="utf-8") if saved else (
+            f"  no saved run with {impl.info.engine} yet: cipherlab netem --backend {backend}")
+        source = f"saved run {saved.name}" if saved else "none"
     say(table)
     (out / "3-network.txt").write_text(table, encoding="utf-8")
     summary += [f"## 5. Network conditions ({source})", "```", table, "```", ""]
