@@ -9,6 +9,10 @@ exactly the same implementation.
 
 On creation the backend checks that every block fits its operation -- input
 and output names and sizes -- and names the exact mismatch if it does not.
+
+When the spec says an input must pass a check first (``input_checks``, e.g. the
+ML-KEM key checks before Encaps and Decaps), the backend runs that check's block
+before the operation and refuses the input if it returns 0.
 """
 
 from __future__ import annotations
@@ -24,14 +28,15 @@ from cipherlab.runtime.compiled import compiled
 from cipherlab.runtime.runtime import execute
 from cipherlab.runtime.values import ExecutionError
 
-from .base import AlgorithmSpec, BackendError, BackendInfo, Field, OperationSpec
+from .base import AlgorithmSpec, BackendError, BackendInfo, Field, InvalidInputError, OperationSpec
 
 __all__ = ["ML_KEM_EXAMPLE", "ML_KEM_OPERATIONS", "DSLBackend", "SpecMismatchError"]
 
 ML_KEM_EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "ml_kem" / "ml_kem_768.cdsl"
 """Sean's ML-KEM-768 spec, in a source checkout of the repository."""
 
-ML_KEM_OPERATIONS = {"keygen": "KeyGen", "encaps": "Encaps", "decaps": "Decaps"}
+ML_KEM_OPERATIONS = {"keygen": "KeyGen", "encaps": "Encaps", "decaps": "Decaps",
+                     "check_ek": "CheckEncapsKey", "check_dk": "CheckDecapsKey"}
 """Which algorithm block of ``ml_kem_768.cdsl`` implements which ML-KEM operation."""
 
 
@@ -81,10 +86,19 @@ class DSLBackend:
     def run(self, operation: str, inputs: Mapping[str, bytes]) -> dict[str, bytes]:
         op = self.spec.operation(operation)
         op.check_inputs(inputs)
+        for name, check in op.input_checks:
+            (valid,) = self._execute(self.spec.operation(check), {name: inputs[name]}).values()
+            if valid == b"\x00":
+                raise InvalidInputError(f"{operation}: input {name!r} failed the {check} check")
+            if valid != b"\x01":
+                raise BackendError(f"{check}: returned {valid.hex()}, expected 01 or 00")
+        return self._execute(op, inputs)
+
+    def _execute(self, op: OperationSpec, inputs: Mapping[str, bytes]) -> dict[str, bytes]:
         try:
-            outputs = execute(self._module, dict(inputs), algorithm=self._blocks[operation], engine=self._engine)
+            outputs = execute(self._module, dict(inputs), algorithm=self._blocks[op.name], engine=self._engine)
         except ExecutionError as exc:
-            raise BackendError(f"{operation}: runtime error: {exc}") from exc
+            raise BackendError(f"{op.name}: runtime error: {exc}") from exc
         op.check_outputs(outputs)
         return outputs
 

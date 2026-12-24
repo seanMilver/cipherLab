@@ -5,9 +5,12 @@ import pytest
 from cipherlab.algorithms.mlkem import ML_KEM_512, ML_KEM_768, ML_KEM_1024
 from cipherlab.backends import (
     AlgorithmBackend,
+    AlgorithmSpec,
     BackendError,
     BackendInfo,
+    Field,
     InvalidInputError,
+    OperationSpec,
     redact,
     run_checked,
 )
@@ -42,7 +45,34 @@ def test_secret_fields_are_marked():
     secret = {(op.name, f.name) for op in ML_KEM_768.operations.values()
               for f in (*op.inputs, *op.outputs) if f.secret}
     assert secret == {("keygen", "d"), ("keygen", "z"), ("keygen", "dk"),
-                      ("encaps", "m"), ("encaps", "k"), ("decaps", "dk"), ("decaps", "k")}
+                      ("encaps", "m"), ("encaps", "k"), ("decaps", "dk"), ("decaps", "k"),
+                      ("check_dk", "dk")}
+
+
+def test_mlkem_keys_must_pass_the_fips_203_checks():
+    # Sections 7.2 and 7.3: Encaps and Decaps may only use keys that pass the input checks.
+    ops = ML_KEM_768.operations
+    assert ops["encaps"].input_checks == (("ek", "check_ek"),)
+    assert ops["decaps"].input_checks == (("dk", "check_dk"),)
+    assert ops["check_ek"].inputs == (ops["encaps"].input("ek"),)
+    assert ops["check_dk"].inputs == (ops["decaps"].input("dk"),)
+    assert [(f.name, f.length) for f in ops["check_ek"].outputs] == [("valid", 1)]
+
+
+def _checked_spec(check: OperationSpec | None):
+    use = OperationSpec("use", (Field("key", 4), Field("m", 2)), (Field("out", 2),), input_checks=(("key", "check"),))
+    return AlgorithmSpec("T", "t", "t", "-", {"use": use, **({"check": check} if check else {})})
+
+
+@pytest.mark.parametrize("check, message", [
+    (None, "needs check 'check', which is not an operation"),
+    (OperationSpec("check", (Field("key", 5),), (Field("valid", 1),)), "must take exactly use's input 'key'"),
+    (OperationSpec("check", (Field("key", 4), Field("m", 2)), (Field("valid", 1),)), "must take exactly"),
+    (OperationSpec("check", (Field("key", 4),), (Field("valid", 2),)), "return one byte"),
+])
+def test_a_check_must_fit_the_input_it_checks(check, message):
+    with pytest.raises(ValueError, match=message):
+        _checked_spec(check)
 
 
 @pytest.mark.parametrize("inputs, message", [

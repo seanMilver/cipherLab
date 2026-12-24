@@ -12,9 +12,9 @@ from cipherlab.conformance import load_mlkem_acvp, run_suite
 
 needs_openssl = pytest.mark.skipif(find_openssl() is None, reason="OpenSSL 3.5+ not available")
 
-# 25 keyGen + 25 encaps + 5 valid decaps match; 5 modified-ciphertext decaps show implicit
-# rejection; the 20 key-check cases wait for a key-check operation in the spec.
-EXPECTED = {"match": 55, "behaviour passed": 5, "failed": 0, "not tested": 20}
+# 25 keyGen + 25 encaps + 5 valid decaps + 10 valid keys match; 5 modified-ciphertext
+# decaps show implicit rejection and 10 invalid keys are reported invalid.
+EXPECTED = {"match": 65, "behaviour passed": 15, "failed": 0, "not tested": 0}
 
 
 def secrets_of(suite):

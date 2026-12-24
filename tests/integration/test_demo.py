@@ -12,11 +12,11 @@ def test_quick_demo_with_openssl(tmp_path):
     ok, out = run_demo("openssl", out=tmp_path, say=lines.append)
     text = "\n".join(lines)
     assert ok
-    assert "KeyGen" in text and "Decaps" in text            # step 1 showed Sean's blocks
+    assert "KeyGen" in text and "Decaps" in text            # step 1 
     assert "RESULT: no failures" in text                     # step 3
     assert "success rate 100%" in text                       # step 4
     assert [line for line in lines if line.startswith("\n" + "=" * 78 + "\n STEP")].__len__() == 5
     summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
-    assert "5 match, 1 behaviour passed" in summary and "0 failed" in summary and "everything passed" in summary
+    assert "6 match, 4 behaviour passed" in summary and "0 failed" in summary and "everything passed" in summary
     for name in ("1-match-report.json", "2-client-server.json", "3-network.txt"):
         assert (tmp_path / name).exists()

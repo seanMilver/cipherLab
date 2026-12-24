@@ -96,11 +96,13 @@ one status:
 | Status | Meaning |
 |---|---|
 | `match` | known-answer case: every output equals NIST's |
-| `behaviour passed` | case built from bad input (a modified ciphertext), handled as FIPS 203 requires: no error, the implicit-rejection key |
+| `behaviour passed` | case built from bad input, handled as FIPS 203 requires: a modified ciphertext gives the implicit-rejection key with no error; an invalid key is reported invalid |
 | `failed` | different output or an error; the report names the field and, for public fields, the first differing byte |
-| `not tested` | the backend has no such operation yet (the key-check cases), or the case was left out with `--limit N` |
+| `not tested` | the backend has no such operation, or the case was left out with `--limit N` |
 
-Expected result for both backends: 55 match, 5 behaviour passed, 0 failed, 20 not tested.
+Expected result for every backend: 65 match, 15 behaviour passed, 0 failed, 0 not tested.
+The 20 key-check cases run the FIPS 203 input checks (`check_ek`, `check_dk`). Every backend also
+applies them inside `encaps` and `decaps`, so an invalid key is refused, never used.
 `--limit 2` runs two cases per group for a quick check. The exit code is 0 when nothing failed.
 
 ### Client-server experiment

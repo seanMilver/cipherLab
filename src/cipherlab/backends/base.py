@@ -63,11 +63,20 @@ class Field:
 
 @dataclass(frozen=True)
 class OperationSpec:
-    """The signature of one operation: ordered inputs and outputs."""
+    """The signature of one operation: ordered inputs and outputs.
+
+    ``input_checks`` lists ``(input name, check operation)`` pairs: the standard says
+    that input must pass that check before the operation may use it (FIPS 203 sections
+    7.2 and 7.3 for ML-KEM keys). A check operation takes that one input and returns
+    one byte, 1 for valid and 0 for invalid. A backend must refuse an input that fails
+    its check with :class:`InvalidInputError`, either by running the check operation
+    first (the DSL backend) or with a check of its own (OpenSSL, when it loads a key).
+    """
 
     name: str
     inputs: tuple[Field, ...]
     outputs: tuple[Field, ...]
+    input_checks: tuple[tuple[str, str], ...] = ()
 
     def input(self, name: str) -> Field:
         return _by_name(self.inputs, name, f"{self.name} input")
@@ -102,6 +111,16 @@ class AlgorithmSpec:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "operations", MappingProxyType(dict(self.operations)))
+        for op in self.operations.values():
+            for name, check in op.input_checks:
+                field_ = op.input(name)
+                target = self.operations.get(check)
+                if target is None:
+                    raise ValueError(f"{self.name}: {op.name} input {name!r} needs check {check!r}, "
+                                     "which is not an operation")
+                if target.inputs != (field_,) or len(target.outputs) != 1 or target.outputs[0].length != 1:
+                    raise ValueError(f"{self.name}: check {check!r} must take exactly {op.name}'s "
+                                     f"input {name!r} and return one byte")
 
     def operation(self, name: str) -> OperationSpec:
         try:
