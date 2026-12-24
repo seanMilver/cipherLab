@@ -21,6 +21,9 @@ htmlcov/
 node_modules/
 src/cipherlab/gui/static/
 
+# Spec versions kept by the GUI's spec editor (local history)
+spec_versions/
+
 # Benchmark output
 benchmark_results/
 

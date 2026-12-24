@@ -189,7 +189,9 @@ function CaseDetails({ result, running, onRerun }) {
         <Explanation result={result} />
 
         <div className="buttons">
-          <button className="btn sec" disabled title="Comes with screen 1">Open in editor</button>
+          <button className="btn sec" title="Open the spec at the block this case tests"
+                  onClick={() => { window.location.hash = `1?block=${encodeURIComponent(operationName(result.operation))}`; }}>
+            Open in editor</button>
           <button className="btn sec" disabled={running || result.status === "not tested" && !result.detail.startsWith("left out")}
                   onClick={() => onRerun(result.case)}>Re-run this case</button>
         </div>

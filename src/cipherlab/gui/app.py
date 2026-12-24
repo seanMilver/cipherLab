@@ -60,6 +60,17 @@ class ExperimentRequest(BaseModel):
     with_baseline: bool = True            # also run "no impairment", to compare with on screen 4
 
 
+class SpecRequest(BaseModel):
+    source: str
+    path: str | None = None
+
+
+class QuickRunRequest(BaseModel):
+    source: str
+    algorithm: str
+    inputs: dict[str, str]                # hex
+
+
 def _docker_status() -> dict:
     import subprocess
     try:
@@ -72,12 +83,13 @@ def _docker_status() -> dict:
     return {"running": True, "version": proc.stdout.strip()}
 
 
-def create_app(results_dir: Path | None = None, jobs=None) -> FastAPI:
+def create_app(results_dir: Path | None = None, jobs=None, spec_root: Path | None = None) -> FastAPI:
     from cipherlab.gui.experiments import Jobs
 
     app = FastAPI(title="CipherLab", version=__version__)
     results = results_dir or ROOT / "benchmark_results"
     jobs = jobs or Jobs(results)
+    specs_at = spec_root or ROOT
 
     @app.get("/api/info")
     def info() -> dict:
@@ -213,6 +225,47 @@ def create_app(results_dir: Path | None = None, jobs=None) -> FastAPI:
     def job() -> dict | None:
         """The running (or last) experiment: progress, recent log lines, saved results."""
         return jobs.status()
+
+    # ---- screen 1: spec editor --------------------------------------------------------------
+    def _spec_call(function, *args):
+        from cipherlab.gui.specs import SpecError
+        try:
+            return function(*args)
+        except SpecError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/specs")
+    def specs() -> list[dict]:
+        from cipherlab.gui.specs import list_specs
+        return list_specs(specs_at)
+
+    @app.get("/api/spec")
+    def spec(path: str) -> dict:
+        from cipherlab.gui.specs import read_spec
+        return _spec_call(read_spec, path, specs_at)
+
+    @app.post("/api/spec/check")
+    def spec_check(request: SpecRequest) -> dict:
+        """Sean's compiler on the editor's text: the algorithm blocks, or the error and where."""
+        from cipherlab.gui.specs import check_source
+        return check_source(request.source)
+
+    @app.post("/api/spec/save")
+    def spec_save(request: SpecRequest) -> dict:
+        from cipherlab.gui.specs import save_version
+        if not request.path:
+            raise HTTPException(400, "path is required")
+        return _spec_call(save_version, request.path, request.source, specs_at)
+
+    @app.post("/api/spec/new")
+    def spec_new(name: str) -> dict:
+        from cipherlab.gui.specs import new_spec
+        return _spec_call(new_spec, name, specs_at)
+
+    @app.post("/api/spec/run")
+    def spec_run(request: QuickRunRequest) -> dict:
+        from cipherlab.gui.specs import quick_run
+        return _spec_call(quick_run, request.source, request.algorithm, request.inputs)
 
     if (STATIC / "index.html").is_file():
         app.mount("/assets", StaticFiles(directory=STATIC / "assets", check_dir=False), name="assets")

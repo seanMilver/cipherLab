@@ -15,5 +15,6 @@ export default defineConfig({
     // `cipherlab gui` can serve them without Node.js.
     outDir: "../src/cipherlab/gui/static",
     emptyOutDir: true,
+    chunkSizeWarningLimit: 1500,   // a local app: one bundle of ~700 kB (CodeMirror) is fine
   },
 });
