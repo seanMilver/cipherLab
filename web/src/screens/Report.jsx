@@ -108,9 +108,14 @@ export default function Report() {
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    // Screen 3 opens its result here with #4?id=...&compare=...
+    const asked = new URLSearchParams(window.location.hash.split("?")[1] || "");
     getJSON("/api/experiments").then((items) => {
       setList(items);
-      if (items.length) setChosenId(items[0].id);
+      const has = (id) => id && items.some((e) => e.id === id);
+      if (has(asked.get("id"))) setChosenId(asked.get("id"));
+      else if (items.length) setChosenId(items[0].id);
+      if (has(asked.get("compare"))) setOtherId(asked.get("compare"));
     }, (e) => setError(e.message));
   }, []);
 
@@ -295,7 +300,8 @@ function comparisonSentence(report, other) {
   const c = change(computing(other), computing(report));
   const t = change(stat("total wall", "median")(other), stat("total wall", "median")(report));
   if (c === null || t === null) return "";
-  const word = (x) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(x).toFixed(1)}%`;
+  const word = (x) => x > 200 ? `×${(1 + x / 100).toFixed(x >= 900 ? 0 : 1)}`
+    : `${x > 0 ? "+" : x < 0 ? "−" : ""}${Math.abs(x).toFixed(1)}%`;
   return `Compared with the other experiment, computing changed by ${word(c)} and the full exchange by ` +
     `${word(t)} (medians). The rest of an exchange is network delay, resending and connection set-up.`;
 }

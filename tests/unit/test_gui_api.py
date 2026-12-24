@@ -64,3 +64,27 @@ def test_export_gives_the_saved_file_and_nothing_else(tmp_path):
     client = TestClient(create_app(results_dir=root))
     assert client.get("/api/experiment/file", params={"id": "demo-dsl-1/2-client-server"}).json() == report
     assert client.get("/api/experiment/file", params={"id": "../secret"}).status_code == 404
+
+
+def test_a_real_local_experiment_through_the_api(tmp_path):
+    import time
+    from cipherlab.gui.results import load_experiment
+    results = tmp_path / "benchmark_results"
+    client = TestClient(create_app(results_dir=results))
+    started = client.post("/api/run-experiment", json={"backend": "dsl", "where": "local", "trials": 2, "warmup": 0})
+    assert started.status_code == 200
+    deadline = time.monotonic() + 60
+    while client.get("/api/job").json()["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.2)
+    job = client.get("/api/job").json()
+    assert job["state"] == "done", job
+    report = load_experiment(results, job["saved"][0])
+    assert report["summary"]["status"]["completed"] == 2 and report["condition"] == "local (no netem)"
+
+
+def test_experiment_settings_are_checked():
+    client = TestClient(create_app())
+    assert client.post("/api/run-experiment", json={"backend": "nope"}).status_code == 400
+    assert client.post("/api/run-experiment", json={"where": "local", "loss_pct": 200}).status_code == 400
+    scenario = client.get("/api/scenario", params={"backend": "dsl"}).json()
+    assert scenario["missing"] == [] and "congested-wifi" in scenario["profiles"]

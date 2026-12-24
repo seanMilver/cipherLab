@@ -14,9 +14,9 @@ const SCREENS = [
 ];
 
 // The screen number lives in the address (#1 .. #4), so reloading the page or the browser's
-// Back button keeps you on the same screen.
+// Back button keeps you on the same screen. Screen 4 may also get "?id=...&compare=...".
 function screenFromAddress() {
-  const n = Number(window.location.hash.slice(1));
+  const n = parseInt(window.location.hash.slice(1), 10);
   return n >= 1 && n <= SCREENS.length ? n : 1;
 }
 

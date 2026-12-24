@@ -45,9 +45,39 @@ class ConformanceRequest(BaseModel):
     cases: list[str] | None = None        # e.g. ["encapDecap tc77"]: re-run only these, not saved
 
 
-def create_app(results_dir: Path | None = None) -> FastAPI:
+class ExperimentRequest(BaseModel):
+    """What screen 3 sends when you press "Run experiment"."""
+    backend: str = "dsl"
+    where: str = "docker"                 # "docker" (with network conditions) or "local"
+    profile: str | None = None            # the profile the settings started from, for the name
+    rtt_ms: float = 0                     # round trip; each direction gets half
+    jitter_ms: float = 0                  # variation of each one-way delay
+    loss_pct: float = 0                   # each direction
+    rate_kbit: float = 0                  # each direction; 0 = unlimited
+    trials: int = 30
+    warmup: int = 1
+    timeout_s: float = 60.0
+    with_baseline: bool = True            # also run "no impairment", to compare with on screen 4
+
+
+def _docker_status() -> dict:
+    import subprocess
+    try:
+        proc = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"],
+                              capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return {"running": False, "reason": "the docker command was not found"}
+    if proc.returncode != 0:
+        return {"running": False, "reason": "Docker is installed but not running (start Docker Desktop)"}
+    return {"running": True, "version": proc.stdout.strip()}
+
+
+def create_app(results_dir: Path | None = None, jobs=None) -> FastAPI:
+    from cipherlab.gui.experiments import Jobs
+
     app = FastAPI(title="CipherLab", version=__version__)
     results = results_dir or ROOT / "benchmark_results"
+    jobs = jobs or Jobs(results)
 
     @app.get("/api/info")
     def info() -> dict:
@@ -140,6 +170,49 @@ def create_app(results_dir: Path | None = None) -> FastAPI:
             raise HTTPException(404, str(exc)) from exc
         return FileResponse(path, media_type="application/json",
                             filename=id.replace("/", "_") + ".json")
+
+    @app.get("/api/scenario")
+    def scenario(backend: str = "dsl") -> dict:
+        """Screen 3's diagram: who runs which operation, message sizes, and anything missing."""
+        from cipherlab.backends import BackendError
+        from cipherlab.backends.registry import make_mlkem_backend
+        from cipherlab.gui.experiments import PROFILES, scenario as kem_scenario
+        try:
+            data = kem_scenario(make_mlkem_backend(backend))
+        except (ValueError, BackendError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {**data, "profiles": PROFILES, "docker": _docker_status()}
+
+    @app.post("/api/run-experiment")
+    def run_experiment(request: ExperimentRequest) -> dict:
+        """Start an experiment in the background; follow it with GET /api/job."""
+        from cipherlab.backends.registry import MLKEM_BACKENDS
+        from cipherlab.gui.experiments import JobBusy, condition_name, netem_args
+        if request.backend not in MLKEM_BACKENDS:
+            raise HTTPException(400, f"unknown backend {request.backend!r}")
+        try:
+            args = netem_args(request.rtt_ms, request.jitter_ms, request.loss_pct, request.rate_kbit)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        conditions = {}
+        if request.with_baseline or not args:
+            conditions["baseline"] = ""
+        if args:
+            conditions[condition_name(request.profile, args)] = args
+        if request.where == "docker" and not _docker_status()["running"]:
+            raise HTTPException(409, _docker_status()["reason"])
+        try:
+            return jobs.start(backend=request.backend, where=request.where, conditions=conditions,
+                              trials=request.trials, warmup=request.warmup, timeout=request.timeout_s)
+        except JobBusy as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/job")
+    def job() -> dict | None:
+        """The running (or last) experiment: progress, recent log lines, saved results."""
+        return jobs.status()
 
     if (STATIC / "index.html").is_file():
         app.mount("/assets", StaticFiles(directory=STATIC / "assets", check_dir=False), name="assets")
