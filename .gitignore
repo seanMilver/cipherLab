@@ -17,6 +17,10 @@ env/
 .coverage
 htmlcov/
 
+# GUI: npm packages and the built screens (made by `npm run build` in web/)
+node_modules/
+src/cipherlab/gui/static/
+
 # Benchmark output
 benchmark_results/
 

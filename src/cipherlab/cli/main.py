@@ -190,6 +190,10 @@ def main(argv: list[str] | None = None) -> int:
 
     subcommands.add_parser("serve", help="run only the server (see: cipherlab serve --help)", add_help=False)
 
+    gui = subcommands.add_parser("gui", help="open the CipherLab screens in your browser (local only)")
+    gui.add_argument("--port", type=int, default=8000, help="port on 127.0.0.1 (default 8000)")
+    gui.add_argument("--no-browser", action="store_true", help="start the server without opening a browser")
+
     if argv is None:
         import sys
         argv = sys.argv[1:]
@@ -198,6 +202,13 @@ def main(argv: list[str] | None = None) -> int:
         return serve_main(argv[1:])
 
     args = parser.parse_args(argv)
+    if args.command == "gui":
+        try:
+            from cipherlab.gui.app import main as gui_main
+        except ImportError:
+            print('the GUI needs extra packages: pip install -e ".[gui]"')
+            return 1
+        return gui_main(port=args.port, open_browser=not args.no_browser)
     if args.command == "demo":
         return _demo(args, demo)
     if args.command == "netem":
