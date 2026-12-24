@@ -26,6 +26,13 @@ from cipherlab import __version__
 STATIC = Path(__file__).parent / "static"   # where `npm run build` in web/ puts the screens
 ROOT = Path(__file__).resolve().parents[3]  # the repository folder
 
+# The Help tab: page name -> (title, file in docs/). Only these files can be read.
+HELP_PAGES = {
+    "using-the-gui": ("Using CipherLab", "using-the-gui.md"),
+    "writing-specs": ("Writing specs: a guide", "writing-specs.md"),
+    "dsl-spec": ("Language reference", "dsl-spec.md"),
+}
+
 NOT_BUILT = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>CipherLab</title></head>
 <body style="font-family:Segoe UI,Arial,sans-serif;padding:40px;color:#14213D">
 <h2>The CipherLab screens are not built yet</h2>
@@ -233,6 +240,22 @@ def create_app(results_dir: Path | None = None, jobs=None, spec_root: Path | Non
             return function(*args)
         except SpecError as exc:
             raise HTTPException(400, str(exc)) from exc
+
+    @app.get("/api/help")
+    def help_pages() -> list[dict]:
+        """The Help tab's pages: the guides in docs/, shown as they are in the repository."""
+        return [{"name": name, "title": title} for name, (title, _) in HELP_PAGES.items()]
+
+    @app.get("/api/help/{name}")
+    def help_page(name: str) -> dict:
+        if name not in HELP_PAGES:
+            raise HTTPException(404, f"no help page {name!r}")
+        title, file = HELP_PAGES[name]
+        try:
+            text = (ROOT / "docs" / file).read_text(encoding="utf-8")
+        except OSError as exc:
+            raise HTTPException(404, f"docs/{file} is missing") from exc
+        return {"name": name, "title": title, "file": f"docs/{file}", "markdown": text}
 
     @app.get("/api/specs")
     def specs() -> list[dict]:

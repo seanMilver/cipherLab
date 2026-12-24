@@ -76,3 +76,33 @@ def test_only_experiment_files_inside_the_results_folder(results, bad):
     (results.parent / "outside.json").write_text(json.dumps(experiment("x")))
     with pytest.raises(ResultNotFound):
         load_experiment(results, bad)
+
+
+def timed(trial, keygen, encaps, decaps, total, warmup=False, status="completed"):
+    part = lambda ms: {"wall_ns": int(ms * 1e6), "cpu_ns": int(ms * 1e6)}
+    return {"trial": trial, "status": status, "warmup": warmup, "keygen": part(keygen), "encaps": part(encaps),
+            "decaps": part(decaps), "total": {"wall_ns": int(total * 1e6)}}
+
+
+def test_trial_rows_leave_out_the_warm_up_and_give_the_network_part(results):
+    data = experiment("2026-12-23T09:00:00")
+    data["trials"] = [timed(0, 50, 50, 50, 900, warmup=True), timed(1, 5, 6, 7, 40), timed(2, 5, 6, 7, 60)]
+    write(results / "demo-dsl-20261223-090000", "2-client-server.json", data)
+    rows = load_experiment(results, "demo-dsl-20261223-090000/2-client-server")["trial_rows"]
+    assert [r["trial"] for r in rows] == [1, 2]
+    assert rows[0]["keygen"] == 5 and rows[0]["total"] == 40
+    assert rows[0]["network"] == pytest.approx(22) and rows[1]["network"] == pytest.approx(42)
+
+
+def test_overview_medians_and_older_reports_without_the_network_part(results):
+    data = experiment("2026-12-23T09:00:00")
+    stats = lambda m: {"median": m, "p95": m, "min": m, "max": m, "n": 3}
+    data["summary"]["times_ms"].update({"keygen wall": stats(5), "encaps wall": stats(6), "decaps wall": stats(7)})
+    # Saved before "other wall" existed: worked out from the trials (nearest-rank median).
+    data["trials"] = [timed(1, 5, 6, 7, 40), timed(2, 5, 6, 7, 60), timed(3, 5, 6, 7, 30), timed(4, 5, 6, 7, 99, status="failed")]
+    write(results / "demo-dsl-20261223-090000", "2-client-server.json", data)
+    entry = next(e for e in list_experiments(results) if e["folder"] == "demo-dsl-20261223-090000")
+    assert entry["medians_ms"]["computing"] == pytest.approx(18)
+    assert entry["medians_ms"]["network"] == pytest.approx(22)      # of 12, 22, 42; the failed one left out
+    assert entry["medians_ms"]["total_p95"] == pytest.approx(24)
+    assert entry["netem"] == "none" and entry["docker"] is False

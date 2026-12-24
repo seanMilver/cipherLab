@@ -4,7 +4,7 @@
 // (the same run_netem / run_experiment as the CLI); GET /api/job is asked every second for progress.
 import { useEffect, useRef, useState } from "react";
 import { getJSON, postJSON } from "../api.js";
-import { implementationLabel } from "./Report.jsx";
+import { implementationLabel } from "../reportData.js";
 
 const IMPLEMENTATIONS = {
   dsl: "Our ML-KEM spec · fast engine",
@@ -224,10 +224,8 @@ function Progress({ job }) {
   const total = job.per_condition;
   const pct = total ? Math.min(100, Math.round((job.done / total) * 100)) : 0;
   const reportLink = () => {
-    const [first, second] = job.saved;
-    const target = second ? `id=${encodeURIComponent(second)}&compare=${encodeURIComponent(first)}`
-                          : `id=${encodeURIComponent(first)}`;
-    window.location.hash = `4?${target}`;
+    // The baseline runs first, so it becomes the reference the result is compared with.
+    window.location.hash = `4?ids=${job.saved.map(encodeURIComponent).join(",")}`;
   };
   return (
     <div className="progress card">
@@ -246,7 +244,7 @@ function Progress({ job }) {
       {job.log.length > 0 && <pre className="log">{job.log.slice(-5).join("\n")}</pre>}
       {job.state === "done" && (
         <button className="btn sec" onClick={reportLink}>
-          Open the result in Report &amp; compare{job.saved.length > 1 ? " (with the baseline)" : ""}</button>
+          Open the result in Results{job.saved.length > 1 ? " (with the baseline)" : ""}</button>
       )}
     </div>
   );

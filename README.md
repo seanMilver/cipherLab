@@ -5,7 +5,7 @@ A domain-specific language for describing cryptographic algorithms, compiling th
 ## Project layout
 
 ```
-docs/                 Architecture, DSL specification, requirements, acceptance criteria
+docs/                 Architecture, DSL specification and guide, requirements, acceptance criteria
 examples/             Example cipherLab programs
 src/cipherlab/
   cli/                Command-line interface
@@ -69,12 +69,15 @@ Programs are translated to Python functions the first time they run
 (`src/cipherlab/compiler/pygen.py`). The original interpreter is still there as the reference for
 testing the translation; it is about 150 times slower.
 
-The language itself (types, operators, statements) is described in [docs/dsl-spec.md](docs/dsl-spec.md).
+New to the language? [docs/writing-specs.md](docs/writing-specs.md) is a guide from a first spec to turning a
+standard's pseudocode into cipherLab, with the common errors and how to fix them; every example in it is
+compiled and run by the tests. The exact rules (types, operators, statements) are in
+[docs/dsl-spec.md](docs/dsl-spec.md).
 
 ## The GUI
 
 Four screens, one for each step of the work: **1 Spec editor**, **2 Reference tests**,
-**3 Network experiment**, **4 Report & compare**. They run in your browser, served by a small web
+**3 Network experiment**, **4 Results**, plus **Help**. They run in your browser, served by a small web
 server on your own computer (127.0.0.1 only), and call the same functions as the commands below,
 so the GUI and the CLI give the same results.
 
@@ -102,7 +105,8 @@ Rebuild the screens (`npm run build` in `web/`) after pulling changes to `web/`.
 | 1 Spec editor | Edit `.cdsl` files from `examples/` and `specs/`. The compiler checks the text as you type and marks the error with its line and column. Lists the algorithm blocks and constants. **Quick run** executes one block on hex inputs (random, typed, or outputs of an earlier run), in a separate process stopped after 30 s. **Save version** writes the file only when it compiles and keeps a numbered copy with its SHA-256 in `spec_versions/`. |
 | 2 Reference tests | Run the NIST ACVP vectors on `dsl`, `interpreter` or `openssl` and see each case. A failure shows where the bytes first differ (for public outputs only; secret outputs give only the position). Full runs are saved to `benchmark_results/conformance-<backend>-<time>/`. |
 | 3 Network experiment | The key exchange with message sizes from the spec, a network profile or your own delay, jitter, loss and bandwidth (applied to each direction: a round trip of 100 ms is 50 ms each way), trials and timeout. Runs in Docker with tc netem, or on this computer without network conditions, in the background with progress. Optionally runs the baseline too, to compare. |
-| 4 Report & compare | Any saved experiment: headline numbers, operation and connection times, comparison with a second experiment, export as JSON or CSV, and traceability: build and engine, the latest NIST run of that build, Docker image, versions and the command that reproduces it. |
+| 4 Results | Two views of the saved experiments. **Deep dive**: one experiment or up to six side by side, the first one the reference for every change; the numbers, the distribution, cumulative curve and trial-by-trial chart of a chosen measure, where the time goes, every trial (sortable, CSV), and traceability with the rows where the experiments differ marked: build and engine, the latest NIST run of that build, netem setting, Docker image, versions and the command that reproduces each. **Overview**: all experiments, filtered by implementation and network condition: a matrix of condition × implementation, the median and p95 of each experiment, and how much of each exchange is computing and how much is network; tick experiments to open them in the deep dive. |
+| Help | The guides in `docs/`, shown as they are in the repository: using the GUI, writing specs, the language reference. |
 
 Only one experiment runs at a time, and a running one cannot be stopped from the screen. If you
 close `cipherlab gui` during a Docker run, remove what is left with `docker rm -f cipherlab-server`.
@@ -229,7 +233,7 @@ versions.
 
 ### Tests
 
-`pytest` runs the fast tests (about 550, under a minute). Tests that need OpenSSL are skipped when it
+`pytest` runs the fast tests (about 570, under a minute). Tests that need OpenSSL are skipped when it
 is not found. `pytest -m slow` runs only the slow ones: the remaining NIST vectors on the
 interpreter, and a Docker test that checks 20 ms of delay adds three round trips (skipped when
 Docker is not running). The GUI tests are skipped when the `gui` packages are not installed. `pytest -m ""` runs everything.

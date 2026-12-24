@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from cipherlab.simulation.experiment import percentile
+
 __all__ = ["experiment_path", "list_experiments", "load_experiment", "ResultNotFound"]
 
 SKIP_SUFFIXES = (".client.json",)   # the client's raw copy; <condition>.json is the final report
@@ -50,9 +52,34 @@ def _condition(setup: dict) -> dict:
     return {**condition, "docker": True}
 
 
+OPERATIONS = ("keygen", "encaps", "decaps")
+
+
+def _medians(data: dict) -> dict:
+    """The medians screen 4's overview compares, in milliseconds (None when not measured)."""
+    t = data["summary"]["times_ms"]
+    med = {op: t.get(f"{op} wall", {}).get("median") for op in OPERATIONS}
+    network = t.get("other wall")
+    if network is None:
+        # Reports saved before "other wall" was added: work it out from the trials, as it is now.
+        parts = [row["network"] for row in _trial_rows(data)
+                 if row["network"] is not None and row["status"] == "completed"]
+        network = {"median": percentile(parts, 50), "p95": percentile(parts, 95)} if parts else {}
+    return {
+        **med,
+        "computing": sum(med.values()) if all(v is not None for v in med.values()) else None,
+        "network": network.get("median"),
+        "network_p95": network.get("p95"),
+        "total_p95": t.get("total wall", {}).get("p95"),
+        "total_min": t.get("total wall", {}).get("min"),
+        "total_max": t.get("total wall", {}).get("max"),
+    }
+
+
 def _entry(results: Path, path: Path, data: dict) -> dict:
     setup, summary = data["setup"], data["summary"]
     total = summary["times_ms"].get("total wall", {})
+    condition = _condition(setup)
     return {
         "id": path.relative_to(results).with_suffix("").as_posix(),
         "folder": path.parent.name,
@@ -63,7 +90,35 @@ def _entry(results: Path, path: Path, data: dict) -> dict:
         "trials": summary.get("trials"),
         "success_rate": summary.get("success_rate"),
         "total_median_ms": total.get("median"),
+        "netem": condition.get("netem_each_direction", "none"),
+        "docker": condition["docker"],
+        "medians_ms": _medians(data),
+        "bytes": summary.get("bytes", {}),
     }
+
+
+def _ms(part: dict | None, key: str = "wall_ns") -> float | None:
+    return None if not part or part.get(key) is None else part[key] / 1e6
+
+
+def _trial_rows(data: dict) -> list[dict]:
+    """Every measured trial (warm-up left out, as in the summary), in milliseconds.
+
+    "network" is the exchange minus its three operations, the same "other wall" the
+    summary reports: network delay, resending and connection set-up.
+    """
+    rows = []
+    for trial in data.get("trials", []):
+        if trial.get("warmup"):
+            continue
+        row = {"trial": trial.get("trial"), "status": trial.get("status")}
+        for op in OPERATIONS:
+            row[op] = _ms(trial.get(op))
+        row["total"] = _ms(trial.get("total"))
+        ops = [row[op] for op in OPERATIONS]
+        row["network"] = row["total"] - sum(ops) if row["total"] is not None and None not in ops else None
+        rows.append(row)
+    return rows
 
 
 def list_experiments(results: Path) -> list[dict]:
@@ -166,4 +221,5 @@ def load_experiment(results: Path, experiment_id: str) -> dict:
         "conformance": _matching_conformance(results, entry["implementation"]),
         "reproduce": _reproduce(entry, setup, summary, combined),
         "trial_count": len(data.get("trials", [])),
+        "trial_rows": _trial_rows(data),
     }

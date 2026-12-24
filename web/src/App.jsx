@@ -4,18 +4,21 @@ import { getJSON } from "./api.js";
 import SpecEditor from "./screens/SpecEditor.jsx";
 import ReferenceTests from "./screens/ReferenceTests.jsx";
 import NetworkExperiment from "./screens/NetworkExperiment.jsx";
-import Report from "./screens/Report.jsx";
+import Results from "./screens/Results.jsx";
+import Help from "./screens/Help.jsx";
 
 const SCREENS = [
   { n: 1, title: "Spec editor", Screen: SpecEditor },
   { n: 2, title: "Reference tests", Screen: ReferenceTests },
   { n: 3, title: "Network experiment", Screen: NetworkExperiment },
-  { n: 4, title: "Report & compare", Screen: Report },
+  { n: 4, title: "Results", Screen: Results },
 ];
 
-// The screen number lives in the address (#1 .. #4), so reloading the page or the browser's
-// Back button keeps you on the same screen. Screen 4 may also get "?id=...&compare=...".
+// The screen number lives in the address (#1 .. #4, or #help), so reloading the page or the
+// browser's Back button keeps you on the same screen. A screen may add "?..." of its own.
+const HELP = 0;
 function screenFromAddress() {
+  if (window.location.hash.startsWith("#help")) return HELP;
   const n = parseInt(window.location.hash.slice(1), 10);
   return n >= 1 && n <= SCREENS.length ? n : 1;
 }
@@ -35,7 +38,7 @@ export default function App() {
     getJSON("/api/info").then(setInfo, (e) => setServerError(e.message));
   }, []);
 
-  const { Screen } = SCREENS[current - 1];
+  const Screen = current === HELP ? Help : SCREENS[current - 1].Screen;
   return (
     <div className="app">
       <header className="top">
@@ -48,11 +51,15 @@ export default function App() {
             </button>
           ))}
         </nav>
+        <button className={current === HELP ? "step help cur" : "step help"}
+                onClick={() => { window.location.hash = "help"; }} title="How to use CipherLab and write specs">
+          <b>?</b>Help
+        </button>
         <div className="proj">Project: <strong>{info ? info.project : "…"}</strong></div>
       </header>
 
       <main className="body">
-        <Screen info={info} />
+        <Screen key={current} info={info} />
       </main>
 
       <footer className="status">

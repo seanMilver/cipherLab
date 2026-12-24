@@ -88,3 +88,16 @@ def test_experiment_settings_are_checked():
     assert client.post("/api/run-experiment", json={"where": "local", "loss_pct": 200}).status_code == 400
     scenario = client.get("/api/scenario", params={"backend": "dsl"}).json()
     assert scenario["missing"] == [] and "congested-wifi" in scenario["profiles"]
+
+
+def test_help_pages_are_the_guides_in_docs():
+    client = TestClient(create_app())
+    pages = client.get("/api/help").json()
+    assert [p["name"] for p in pages] == ["using-the-gui", "writing-specs", "dsl-spec"]
+    page = client.get("/api/help/writing-specs").json()
+    assert page["file"] == "docs/writing-specs.md" and page["markdown"].startswith("# Writing specs")
+    assert client.get("/api/help/README").status_code == 404
+    assert client.get("/api/help/requirements").status_code == 404   # only the listed pages
+    for path in ("/api/help/..%2FREADME", "/api/help/../../README.md"):   # never another file
+        response = client.get(path)
+        assert "markdown" not in response.text and "## The GUI" not in response.text
