@@ -9,6 +9,10 @@ Deterministic operations use OpenSSL's test hooks:
 Raw keys are moved in and out by wrapping them in fixed DER prefixes
 (SubjectPublicKeyInfo for ``ek``, PKCS#8 "expandedKey" form for ``dk``).
 
+OpenSSL runs the FIPS 203 key checks itself whenever it loads a key, so
+``check_ek`` and ``check_dk`` ask ``openssl pkey`` to load the key and report
+whether it agreed, and ``encaps`` and ``decaps`` refuse an invalid key on their own.
+
 Set ``CIPHERLAB_OPENSSL`` to choose a specific binary.
 """
 
@@ -124,7 +128,25 @@ class OpenSSLMLKEM:
                   "-in", c_file, "-secret", k_file, bad_input=True)
         return {"k": k_file.read_bytes()}
 
+    def _check_ek(self, tmp: Path, x: Mapping[str, bytes]) -> dict[str, bytes]:
+        ek_file = tmp / "ek.der"
+        ek_file.write_bytes(self._spki(x["ek"]))
+        return {"valid": self._loads("-pubin", "-in", ek_file)}
+
+    def _check_dk(self, tmp: Path, x: Mapping[str, bytes]) -> dict[str, bytes]:
+        dk_file = tmp / "dk.der"
+        dk_file.write_bytes(self._pkcs8(x["dk"]))
+        return {"valid": self._loads("-in", dk_file)}
+
     # -- helpers -----------------------------------------------------------
+    def _loads(self, *args: object) -> bytes:
+        """One byte: 1 if OpenSSL loads the key, 0 if it refuses it."""
+        try:
+            self._cli("pkey", "-inform", "DER", *args, "-noout", bad_input=True)
+        except InvalidInputError:
+            return b"\x00"
+        return b"\x01"
+
     def _spki(self, ek: bytes) -> bytes:
         return _tlv(0x30, self._alg_id + _tlv(0x03, b"\x00" + ek))
 

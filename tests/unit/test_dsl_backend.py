@@ -4,7 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from cipherlab.backends import AlgorithmBackend, AlgorithmSpec, Field, OperationSpec, run_checked
+from cipherlab.backends import (AlgorithmBackend, AlgorithmSpec, BackendError, Field, InvalidInputError,
+                                OperationSpec, run_checked)
 from cipherlab.backends.dsl import DSLBackend, SpecMismatchError
 
 SHA3_EXAMPLE = Path(__file__).parents[2] / "examples" / "hello_crypto" / "sha3_digest.cdsl"
@@ -103,3 +104,50 @@ def test_output_size_mismatch():
     spec = _one_op((Field("x", 4),), (Field("hi", 2), Field("lo", 3)))
     with pytest.raises(SpecMismatchError, match="output lo is 2 bytes, spec says 3"):
         DSLBackend(spec, MODULE, {"split": "Split"})
+
+
+# "use" may only take a key whose first byte is 0; "check" says whether it is.
+CHECKED = """
+algorithm Check {
+  kind = "test"
+  parameter_set = "t"
+  input key: [4][8]
+  output valid: [8]
+  let ok: [8] = 1
+  if key[0] != 0 { ok = 0 }
+  if key[1] == 9 { ok = 2 }
+  return ok
+}
+
+algorithm Use {
+  kind = "test"
+  parameter_set = "t"
+  input key: [4][8]
+  output out: [4][8]
+  return key
+}
+"""
+
+
+@pytest.fixture
+def checked():
+    use = OperationSpec("use", (Field("key", 4),), (Field("out", 4),), input_checks=(("key", "check"),))
+    check = OperationSpec("check", (Field("key", 4),), (Field("valid", 1),))
+    spec = AlgorithmSpec("T", "t", "t", "-", {"use": use, "check": check})
+    return DSLBackend(spec, CHECKED, {"use": "Use", "check": "Check"})
+
+
+def test_input_that_passes_its_check_is_used(checked):
+    assert run_checked(checked, "use", {"key": bytes([0, 1, 2, 3])}) == {"out": bytes([0, 1, 2, 3])}
+    assert run_checked(checked, "check", {"key": bytes([5, 1, 2, 3])}) == {"valid": b"\x00"}
+
+
+def test_input_that_fails_its_check_is_refused(checked):
+    with pytest.raises(InvalidInputError, match="use: input 'key' failed the check check"):
+        run_checked(checked, "use", {"key": bytes([5, 1, 2, 3])})
+
+
+def test_a_check_that_answers_neither_0_nor_1_is_a_backend_bug(checked):
+    with pytest.raises(BackendError, match="check: returned 02, expected 01 or 00") as caught:
+        run_checked(checked, "use", {"key": bytes([0, 9, 2, 3])})
+    assert not isinstance(caught.value, InvalidInputError)

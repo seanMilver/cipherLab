@@ -53,8 +53,7 @@ class VectorSuite:
 
 
 # Each group in the ACVP fixture: (operation, input names, expected output names).
-# The key-check groups ask "is this key valid?". They are kept as cases, but the
-# ML-KEM spec has no such operation yet, so the runner reports them as not tested.
+# The key-check groups ask "is this key valid?": the expected output is one byte, 1 or 0.
 _MLKEM_GROUPS = {
     "keyGen": ("keygen", ("d", "z"), ("ek", "dk")),
     "encapsulation": ("encaps", ("ek", "m"), ("k", "c")),

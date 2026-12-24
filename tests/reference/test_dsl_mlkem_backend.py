@@ -5,14 +5,20 @@ that the interface reaches it correctly and that it agrees with OpenSSL.
 """
 
 import hashlib
+import json
+from pathlib import Path
 
 import pytest
 
 from cipherlab.algorithms.mlkem import ML_KEM_768
-from cipherlab.backends import AlgorithmBackend, run_checked
+from cipherlab.backends import AlgorithmBackend, InvalidInputError, run_checked
 from cipherlab.backends.dsl import ML_KEM_EXAMPLE, ML_KEM_OPERATIONS, DSLBackend
 from cipherlab.backends.openssl import OpenSSLMLKEM, find_openssl
 from cipherlab.backends.registry import make_mlkem_backend
+
+
+VECTORS = json.loads((Path(__file__).parents[1] / "fixtures" / "ml_kem_768_acvp.json").read_text(encoding="utf-8"))
+needs_openssl = pytest.mark.skipif(find_openssl() is None, reason="OpenSSL 3.5+ not available")
 
 
 @pytest.fixture(scope="module")
@@ -56,3 +62,47 @@ def test_agrees_with_openssl_including_implicit_rejection(dsl):
     for c in (sent["c"], bytes([sent["c"][0] ^ 1]) + sent["c"][1:]):
         got = run_checked(dsl, "decaps", {"dk": keys["dk"], "c": c})
         assert got == run_checked(ref, "decaps", {"dk": keys["dk"], "c": c})
+
+
+def key_cases(group, key):
+    return [pytest.param(c[key], c["testPassed"], id=f"tc{c['tcId']}-{'valid' if c['testPassed'] else 'invalid'}")
+            for c in VECTORS[group]]
+
+
+@pytest.fixture(scope="module", params=["dsl", pytest.param("openssl", marks=needs_openssl)])
+def backend(request):
+    return make_mlkem_backend(request.param)
+
+
+@pytest.mark.parametrize("ek, valid", key_cases("encapsulationKeyCheck", "ek"))
+def test_encaps_uses_only_keys_that_pass_the_check(backend, ek, valid):
+    # FIPS 203 section 7.2: an ek with a coefficient >= q must be refused, never used.
+    ek = bytes.fromhex(ek)
+    assert run_checked(backend, "check_ek", {"ek": ek}) == {"valid": bytes([valid])}
+    if valid:
+        assert len(run_checked(backend, "encaps", {"ek": ek, "m": bytes(32)})["c"]) == 1088
+    else:
+        with pytest.raises(InvalidInputError):
+            run_checked(backend, "encaps", {"ek": ek, "m": bytes(32)})
+
+
+@pytest.mark.parametrize("dk, valid", key_cases("decapsulationKeyCheck", "dk"))
+def test_decaps_uses_only_keys_that_pass_the_check(backend, dk, valid):
+    # FIPS 203 section 7.3: a dk whose stored H(ek) does not match its ek must be refused.
+    dk = bytes.fromhex(dk)
+    assert run_checked(backend, "check_dk", {"dk": dk}) == {"valid": bytes([valid])}
+    if valid:
+        assert len(run_checked(backend, "decaps", {"dk": dk, "c": bytes(1088)})["k"]) == 32
+    else:
+        with pytest.raises(InvalidInputError):
+            run_checked(backend, "decaps", {"dk": dk, "c": bytes(1088)})
+
+
+def test_out_of_range_coefficient_is_refused_on_both_engines(dsl):
+    # The same key as test_openssl_mlkem.py: first coefficient 4095 >= q = 3329.
+    keys = run_checked(dsl, "keygen", {"d": bytes(32), "z": bytes(32)})
+    bad = bytearray(keys["ek"])
+    bad[0], bad[1] = 0xFF, bad[1] | 0x0F
+    for kem in (dsl, make_mlkem_backend("interpreter")):
+        with pytest.raises(InvalidInputError, match="encaps: input 'ek' failed the check_ek check"):
+            run_checked(kem, "encaps", {"ek": bytes(bad), "m": bytes(32)})
