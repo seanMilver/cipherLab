@@ -42,6 +42,8 @@ class CaseResult:
     status: str
     detail: str = ""     # why it failed / was not tested; never secret values
     seconds: float = 0.0
+    check: str = ""      # what was compared: "expected output" or "behaviour: <NIST's reason>"
+    mismatch: tuple = () # per differing output: where it first differs; bytes only for public outputs
 
 
 @dataclass
@@ -135,7 +137,8 @@ def run_suite(
         if case.operation not in backend.spec.operations:
             result = run_case(backend, case)            # reported as not tested: no such operation
         elif limit is not None and seen[case.group] > limit:
-            result = CaseResult(case.label, case.operation, NOT_TESTED, f"left out (limit {limit} per group)")
+            result = CaseResult(case.label, case.operation, NOT_TESTED, f"left out (limit {limit} per group)",
+                                check=_check(case))
         else:
             result = run_case(backend, case)
         report.results.append(result)
@@ -144,25 +147,35 @@ def run_suite(
     return report
 
 
+WINDOW = 16   # bytes of a public output shown around the first difference
+
+
+def _check(case: VectorCase) -> str:
+    return f"behaviour: {case.note}" if case.kind == "behaviour" else "expected output"
+
+
 def run_case(backend: AlgorithmBackend, case: VectorCase) -> CaseResult:
     op = backend.spec.operations.get(case.operation)
     if op is None:
         return CaseResult(case.label, case.operation, NOT_TESTED,
-                          f"no {case.operation!r} operation in the {backend.spec.name} spec yet")
+                          f"no {case.operation!r} operation in the {backend.spec.name} spec yet",
+                          check=_check(case))
     start = time.perf_counter()
     try:
         got = run_checked(backend, case.operation, case.inputs)
     except BackendError as exc:   # InvalidInputError is a BackendError too
         return CaseResult(case.label, case.operation, FAILED,
                           f"{type(exc).__name__}: {_scrub(str(exc), case, op)}",
-                          time.perf_counter() - start)
+                          time.perf_counter() - start, check=_check(case))
     seconds = time.perf_counter() - start
-    differences = [_difference(op, name, got.get(name), want) for name, want in case.expected.items()
-                   if got.get(name) != want]
-    if differences:
-        return CaseResult(case.label, case.operation, FAILED, "; ".join(differences), seconds)
+    wrong = [(name, got.get(name), want) for name, want in case.expected.items() if got.get(name) != want]
+    if wrong:
+        return CaseResult(case.label, case.operation, FAILED,
+                          "; ".join(_difference(op, *w) for w in wrong), seconds, check=_check(case),
+                          mismatch=tuple(_mismatch(op, *w) for w in wrong))
     status = BEHAVIOUR if case.kind == "behaviour" else MATCH
-    return CaseResult(case.label, case.operation, status, case.note if status == BEHAVIOUR else "", seconds)
+    return CaseResult(case.label, case.operation, status, case.note if status == BEHAVIOUR else "", seconds,
+                      check=_check(case))
 
 
 def _runs(results: list[CaseResult]):
@@ -178,13 +191,39 @@ def _runs(results: list[CaseResult]):
             run.append(r)
 
 
+def _first_difference(got: bytes, want: bytes) -> int:
+    return next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
+
+
+def _is_secret(op: OperationSpec, name: str) -> bool:
+    return any(f.name == name and f.secret for f in op.outputs)
+
+
 def _difference(op: OperationSpec, name: str, got: bytes | None, want: bytes) -> str:
     if got is None:
         return f"{name} missing"
-    if any(f.name == name and f.secret for f in op.outputs):
+    if _is_secret(op, name):
         return f"{name} differs (secret, not shown)"
-    at = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
-    return f"{name} differs from byte {at} ({len(got)} vs {len(want)} bytes)"
+    return f"{name} differs from byte {_first_difference(got, want)} ({len(got)} vs {len(want)} bytes)"
+
+
+def _mismatch(op: OperationSpec, name: str, got: bytes | None, want: bytes) -> dict[str, object]:
+    """Where one output differs, for the GUI's failure details.
+
+    For a public output also WINDOW bytes of both values, starting at the row of 8 bytes that
+    holds the first difference. A secret output gets only its position, never its bytes.
+    """
+    item: dict[str, object] = {"output": name, "secret": _is_secret(op, name),
+                               "expected_length": len(want), "actual_length": None if got is None else len(got)}
+    if got is None:
+        return item
+    at = _first_difference(got, want)
+    item["first_difference"] = at
+    if not item["secret"]:
+        start = at - at % 8
+        item.update(offset=start, expected=want[start:start + WINDOW].hex(),
+                    actual=got[start:start + WINDOW].hex())
+    return item
 
 
 def _scrub(message: str, case: VectorCase, op: OperationSpec) -> str:

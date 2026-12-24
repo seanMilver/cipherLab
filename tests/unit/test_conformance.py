@@ -124,3 +124,23 @@ def test_mlkem_fixture_loads():
     first = by_group["keyGen"][0]
     assert (first.tc_id, first.operation, set(first.inputs), set(first.expected)) == (26, "keygen", {"d", "z"}, {"ek", "dk"})
     assert len(first.expected["dk"]) == 2400
+
+
+def test_failure_details_show_public_bytes_around_the_difference():
+    result = run_suite(ToyBackend("echo"), suite(case(1, b"\x00\x01\x02\x03"))).results[0]
+    assert result.check == "expected output"
+    (item,) = result.mismatch
+    assert item == {"output": "echo", "secret": False, "expected_length": 4, "actual_length": 4,
+                    "first_difference": 2, "offset": 0, "expected": "00010203", "actual": "0001ffff"}
+
+
+def test_failure_details_of_a_secret_output_give_only_the_position():
+    result = run_suite(ToyBackend("tag"), suite(case(1, b"\x00" * 4))).results[0]
+    (item,) = result.mismatch
+    assert item == {"output": "tag", "secret": True, "expected_length": 4, "actual_length": 4,
+                    "first_difference": 0}
+
+
+def test_behaviour_cases_name_their_check():
+    report = run_suite(ToyBackend(), suite(case(1, b"\x01" * 4, kind="behaviour")), limit=0)
+    assert report.results[0].check == "behaviour: bad input"

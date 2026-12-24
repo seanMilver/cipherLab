@@ -50,3 +50,43 @@ code, .mono { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5
 .c-amb { background: var(--amb-l); color: var(--amb); }
 .c-mut { background: #EEF1F4; color: var(--mut); }
 .note { font-size: 12px; color: var(--mut); }
+
+/* fields and controls */
+.field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--mut); flex: 1; min-width: 0; }
+.input { border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; color: var(--navy); font-size: 13px;
+         background: #fff; font-family: inherit; height: 36px; }
+.input.ro { background: #FAFBFC; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; }
+select.input { cursor: pointer; }
+button.chip { border: 1px solid transparent; cursor: pointer; font-family: inherit; }
+button.chip.picked { border-color: currentColor; }
+.err { border: 1px solid #F1C6C2; background: var(--red-l); border-radius: 8px; padding: 10px 12px; font-size: 13px; color: var(--navy); }
+.info { border: 1px solid var(--line); background: #FAFBFC; border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+
+/* screen layout: a row of controls above two side-by-side cards */
+.screen-col { flex: 1; display: flex; flex-direction: column; gap: 16px; min-height: 0; min-width: 0; }
+.controls { flex-direction: row; align-items: flex-end; gap: 14px; padding: 14px 16px; }
+.btn.run { height: 36px; white-space: nowrap; }
+.split { flex: 1; display: flex; gap: 16px; min-height: 0; }
+.scroll { flex: 1; overflow: auto; min-height: 0; }
+.cardfoot { border-top: 1px solid var(--line); padding: 8px 16px; }
+
+/* tables */
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th { font-weight: 600; color: var(--mut); font-size: 12px; text-align: left; padding: 9px 14px; border-bottom: 1px solid var(--line);
+     background: #FAFBFC; position: sticky; top: 0; }
+td { padding: 8px 14px; border-bottom: 1px solid #EEF1F4; }
+tbody tr { cursor: pointer; }
+tbody tr:hover { background: #F7FAFB; }
+tr.bad { background: #FFF7F7; }
+tr.sel, tr.sel:hover { background: var(--teal-l); }
+
+/* case details */
+.details { display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+.details .label { font-size: 12.5px; color: var(--mut); margin-top: 4px; }
+.hex { background: #F6F8FA; border-radius: 8px; padding: 10px 12px; font-family: Consolas, "Cascadia Mono", monospace;
+       font-size: 13px; line-height: 1.8; }
+.hex span { margin-right: 9px; padding: 1px 2px; border-radius: 3px; }
+.hex .off { color: #A7B1BC; display: inline-block; width: 40px; }
+.hex .want { background: #CDEBE3; }
+.hex .got { background: #F6C9C4; }
+.buttons { display: flex; gap: 10px; margin-top: 6px; }

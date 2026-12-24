@@ -21,3 +21,28 @@ def test_any_page_address_gets_a_page():
     response = TestClient(create_app()).get("/some/screen")
     assert response.status_code == 200
     assert "text/html" in response.headers["content-type"]
+
+
+def test_conformance_options_list_the_operations():
+    data = TestClient(create_app()).get("/api/conformance/options").json()
+    assert data["cases"] == 80
+    assert data["operations"]["encaps"] == 25 and "keygen" in data["operations"]
+
+
+def test_conformance_run_is_saved_and_rerun_is_not(tmp_path):
+    client = TestClient(create_app(results_dir=tmp_path / "benchmark_results"))
+    full = client.post("/api/conformance", json={"backend": "dsl", "operations": ["keygen"], "limit": 1}).json()
+    assert full["counts"]["match"] == 1 and full["counts"]["failed"] == 0
+    assert all(r["operation"] == "keygen" for r in full["results"])
+    assert full["saved"] and len(list((tmp_path / "benchmark_results").glob("conformance-dsl-*/report.json"))) == 1
+
+    first = full["results"][0]["case"]
+    again = client.post("/api/conformance", json={"backend": "dsl", "cases": [first]}).json()
+    assert [r["case"] for r in again["results"]] == [first] and again["saved"] is None
+    assert len(list((tmp_path / "benchmark_results").glob("conformance-*"))) == 1
+
+
+def test_conformance_rejects_unknown_backend_and_empty_choice():
+    client = TestClient(create_app())
+    assert client.post("/api/conformance", json={"backend": "nope"}).status_code == 400
+    assert client.post("/api/conformance", json={"cases": ["no such case"]}).status_code == 400

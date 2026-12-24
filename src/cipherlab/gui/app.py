@@ -11,15 +11,20 @@ The server listens only on 127.0.0.1: nothing is reachable from other computers 
 from __future__ import annotations
 
 import platform
+import time
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from cipherlab import __version__
 
 STATIC = Path(__file__).parent / "static"   # where `npm run build` in web/ puts the screens
+ROOT = Path(__file__).resolve().parents[3]  # the repository folder
 
 NOT_BUILT = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>CipherLab</title></head>
 <body style="font-family:Segoe UI,Arial,sans-serif;padding:40px;color:#14213D">
@@ -32,8 +37,17 @@ npm run build</pre>
 </body></html>"""
 
 
-def create_app() -> FastAPI:
+class ConformanceRequest(BaseModel):
+    """What screen 2 sends when you press "Run tests" (or "Re-run this case")."""
+    backend: str = "dsl"
+    operations: list[str] | None = None   # None: every operation in the vector file
+    limit: int | None = None              # cases per group; None: all of them
+    cases: list[str] | None = None        # e.g. ["encapDecap tc77"]: re-run only these, not saved
+
+
+def create_app(results_dir: Path | None = None) -> FastAPI:
     app = FastAPI(title="CipherLab", version=__version__)
+    results = results_dir or ROOT / "benchmark_results"
 
     @app.get("/api/info")
     def info() -> dict:
@@ -48,6 +62,58 @@ def create_app() -> FastAPI:
             "project": "ML-KEM-768",
             "backends": list(MLKEM_BACKENDS),
         }
+
+    @app.get("/api/conformance/options")
+    def conformance_options() -> dict:
+        """The choices on screen 2: the reference vectors and how many cases each operation has."""
+        from cipherlab.backends.registry import MLKEM_BACKENDS
+        from cipherlab.conformance import load_mlkem_acvp
+
+        suite = load_mlkem_acvp()
+        operations: dict[str, int] = {}
+        for case in suite.cases:
+            operations[case.operation] = operations.get(case.operation, 0) + 1
+        return {"algorithm": suite.algorithm, "source": suite.source, "version": suite.version,
+                "links": list(suite.links), "cases": len(suite.cases), "operations": operations,
+                "backends": list(MLKEM_BACKENDS)}
+
+    @app.post("/api/conformance")
+    def conformance(request: ConformanceRequest) -> dict:
+        """Run the NIST vectors on one backend: the same run_suite as `cipherlab conformance`.
+
+        A full run is saved to benchmark_results/conformance-<backend>-<time>/report.json, so
+        screen 4 can show and compare it later (FR-09). Re-running single cases is not saved.
+        """
+        from cipherlab.backends import BackendError
+        from cipherlab.backends.registry import make_mlkem_backend
+        from cipherlab.conformance import load_mlkem_acvp, run_suite
+
+        try:
+            backend = make_mlkem_backend(request.backend)
+        except (ValueError, BackendError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        suite = load_mlkem_acvp()
+        cases = suite.cases
+        if request.operations is not None:
+            cases = tuple(c for c in cases if c.operation in request.operations)
+        if request.cases is not None:
+            cases = tuple(c for c in cases if c.label in request.cases)
+        if not cases:
+            raise HTTPException(400, "no test cases match this choice")
+
+        start = time.perf_counter()
+        report = run_suite(backend, replace(suite, cases=cases), limit=request.limit)
+        data = report.to_dict()
+        data["seconds"] = time.perf_counter() - start
+        data["saved"] = None
+        if request.cases is None:
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            folder = results / f"conformance-{request.backend}-{stamp}"
+            folder.mkdir(parents=True, exist_ok=True)
+            report.write_json(folder / "report.json")
+            data["saved"] = str(folder.relative_to(results.parent)) if folder.is_relative_to(results.parent) \
+                else str(folder)
+        return data
 
     if (STATIC / "index.html").is_file():
         app.mount("/assets", StaticFiles(directory=STATIC / "assets", check_dir=False), name="assets")
