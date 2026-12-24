@@ -17,15 +17,19 @@ src/cipherlab/
   conformance/        Reference tests: ACVP vectors -> match report
   simulation/         Client/server experiment over TCP, measurements, network conditions
   benchmarking/       Timing, memory and throughput measurements
+  gui/                The GUI's local web server (FastAPI); serves the screens built from web/
   demo.py             The end-to-end demo (`cipherlab demo`)
 tests/
   unit/               Unit tests
   integration/        End-to-end tests
   reference/          Checks against known reference outputs (test vectors)
   fixtures/           Shared test data
+web/                  The GUI's four screens (React, built with Vite)
+specs/                Your own specs, made with "New spec" in the GUI
 docker/               Pinned image for the network-conditions experiment
 benchmark_configs/    Benchmark configuration files
 benchmark_results/    Reports written by the experiments (not committed)
+spec_versions/        Numbered copies kept by the GUI's "Save version" (not committed)
 scripts/              Helper scripts
 ```
 
@@ -66,6 +70,50 @@ Programs are translated to Python functions the first time they run
 testing the translation; it is about 150 times slower.
 
 The language itself (types, operators, statements) is described in [docs/dsl-spec.md](docs/dsl-spec.md).
+
+## The GUI
+
+Four screens, one for each step of the work: **1 Spec editor**, **2 Reference tests**,
+**3 Network experiment**, **4 Report & compare**. They run in your browser, served by a small web
+server on your own computer (127.0.0.1 only), and call the same functions as the commands below,
+so the GUI and the CLI give the same results.
+
+Once, to install (needs [Node.js](https://nodejs.org) 20 or newer for the build):
+
+```
+pip install -e ".[gui,dev]"
+cd web
+npm install
+npm run build
+cd ..
+```
+
+Then, every time:
+
+```
+cipherlab gui
+```
+
+It opens `http://127.0.0.1:8000` (`--port` for another port, `--no-browser` to open it yourself).
+Rebuild the screens (`npm run build` in `web/`) after pulling changes to `web/`.
+
+| Screen | What it does |
+|---|---|
+| 1 Spec editor | Edit `.cdsl` files from `examples/` and `specs/`. The compiler checks the text as you type and marks the error with its line and column. Lists the algorithm blocks and constants. **Quick run** executes one block on hex inputs (random, typed, or outputs of an earlier run), in a separate process stopped after 30 s. **Save version** writes the file only when it compiles and keeps a numbered copy with its SHA-256 in `spec_versions/`. |
+| 2 Reference tests | Run the NIST ACVP vectors on `dsl`, `interpreter` or `openssl` and see each case. A failure shows where the bytes first differ (for public outputs only; secret outputs give only the position). Full runs are saved to `benchmark_results/conformance-<backend>-<time>/`. |
+| 3 Network experiment | The key exchange with message sizes from the spec, a network profile or your own delay, jitter, loss and bandwidth (applied to each direction: a round trip of 100 ms is 50 ms each way), trials and timeout. Runs in Docker with tc netem, or on this computer without network conditions, in the background with progress. Optionally runs the baseline too, to compare. |
+| 4 Report & compare | Any saved experiment: headline numbers, operation and connection times, comparison with a second experiment, export as JSON or CSV, and traceability: build and engine, the latest NIST run of that build, Docker image, versions and the command that reproduces it. |
+
+Only one experiment runs at a time, and a running one cannot be stopped from the screen. If you
+close `cipherlab gui` during a Docker run, remove what is left with `docker rm -f cipherlab-server`.
+
+To work on the screens, run the server and Vite's development server side by side; the page then
+reloads by itself when a file in `web/src/` changes:
+
+```
+cipherlab gui --no-browser        # terminal 1: the API on port 8000
+cd web && npm run dev             # terminal 2: open http://localhost:5173
+```
 
 ## Testing implementations and running experiments
 
@@ -181,7 +229,7 @@ versions.
 
 ### Tests
 
-`pytest` runs the fast tests (about 520, under a minute). Tests that need OpenSSL are skipped when it
+`pytest` runs the fast tests (about 550, under a minute). Tests that need OpenSSL are skipped when it
 is not found. `pytest -m slow` runs only the slow ones: the remaining NIST vectors on the
 interpreter, and a Docker test that checks 20 ms of delay adds three round trips (skipped when
-Docker is not running). `pytest -m ""` runs everything.
+Docker is not running). The GUI tests are skipped when the `gui` packages are not installed. `pytest -m ""` runs everything.
