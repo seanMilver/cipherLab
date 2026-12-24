@@ -61,5 +61,8 @@ def test_demo_only_shows_a_saved_run_from_the_same_engine(tmp_path, monkeypatch)
     save("netem-dsl-20261223-100000", None)          # before engines were recorded
     monkeypatch.setattr(demo, "ROOT", tmp_path)
     assert demo._saved_network_run("dsl", "cipherlab-python 0.1.0").name == "netem-dsl-20261222-100000"
+    save("netem-ml-kem-768-dsl-20261224-100000", "cipherlab-python 0.1.0")    # named since 24.12
+    assert demo._saved_network_run("dsl", "cipherlab-python 0.1.0").name == "netem-ml-kem-768-dsl-20261224-100000"
+    assert demo._saved_network_run("dsl", "cipherlab-python 0.1.0", "Other-KEM") is None
     assert demo._saved_network_run("dsl", "cipherlab-interpreter 0.1.0").name == "netem-dsl-20261221-091221"
     assert demo._saved_network_run("dsl", "something else") is None

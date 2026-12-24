@@ -30,14 +30,7 @@ from cipherlab.runtime.values import ExecutionError
 
 from .base import AlgorithmSpec, BackendError, BackendInfo, Field, InvalidInputError, OperationSpec
 
-__all__ = ["ML_KEM_EXAMPLE", "ML_KEM_OPERATIONS", "DSLBackend", "SpecMismatchError"]
-
-ML_KEM_EXAMPLE = Path(__file__).resolve().parents[3] / "examples" / "ml_kem" / "ml_kem_768.cdsl"
-"""Sean's ML-KEM-768 spec, in a source checkout of the repository."""
-
-ML_KEM_OPERATIONS = {"keygen": "KeyGen", "encaps": "Encaps", "decaps": "Decaps",
-                     "check_ek": "CheckEncapsKey", "check_dk": "CheckDecapsKey"}
-"""Which algorithm block of ``ml_kem_768.cdsl`` implements which ML-KEM operation."""
+__all__ = ["DSLBackend", "SpecMismatchError"]
 
 
 class SpecMismatchError(BackendError):

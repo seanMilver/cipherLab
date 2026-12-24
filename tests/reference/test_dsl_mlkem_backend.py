@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from cipherlab.algorithms.mlkem import ML_KEM_768
+from cipherlab.algorithms import make_backend
+from cipherlab.algorithms.mlkem import ML_KEM_768, ML_KEM_EXAMPLE, ML_KEM_OPERATIONS
 from cipherlab.backends import AlgorithmBackend, InvalidInputError, run_checked
-from cipherlab.backends.dsl import ML_KEM_EXAMPLE, ML_KEM_OPERATIONS, DSLBackend
+from cipherlab.backends.dsl import DSLBackend
 from cipherlab.backends.openssl import OpenSSLMLKEM, find_openssl
-from cipherlab.backends.registry import make_mlkem_backend
 
 
 VECTORS = json.loads((Path(__file__).parents[1] / "fixtures" / "ml_kem_768_acvp.json").read_text(encoding="utf-8"))
@@ -43,7 +43,7 @@ def test_keygen_acvp_known_answer(dsl):
 
 
 def test_interpreter_is_the_same_program_on_the_other_engine(dsl):
-    slow = make_mlkem_backend("interpreter")
+    slow = make_backend("ML-KEM-768", "interpreter")
     assert slow.info.engine.startswith("cipherlab-interpreter") and dsl.info.engine.startswith("cipherlab-python")
     assert slow.info.version == dsl.info.version
     seeds = {"d": bytes(range(32)), "z": bytes(32)}
@@ -71,7 +71,7 @@ def key_cases(group, key):
 
 @pytest.fixture(scope="module", params=["dsl", pytest.param("openssl", marks=needs_openssl)])
 def backend(request):
-    return make_mlkem_backend(request.param)
+    return make_backend("ML-KEM-768", request.param)
 
 
 @pytest.mark.parametrize("ek, valid", key_cases("encapsulationKeyCheck", "ek"))
@@ -103,6 +103,6 @@ def test_out_of_range_coefficient_is_refused_on_both_engines(dsl):
     keys = run_checked(dsl, "keygen", {"d": bytes(32), "z": bytes(32)})
     bad = bytearray(keys["ek"])
     bad[0], bad[1] = 0xFF, bad[1] | 0x0F
-    for kem in (dsl, make_mlkem_backend("interpreter")):
+    for kem in (dsl, make_backend("ML-KEM-768", "interpreter")):
         with pytest.raises(InvalidInputError, match="encaps: input 'ek' failed the check_ek check"):
             run_checked(kem, "encaps", {"ek": bytes(bad), "m": bytes(32)})

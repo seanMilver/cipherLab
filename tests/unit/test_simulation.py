@@ -8,9 +8,11 @@ import statistics
 import struct
 import threading
 import time
+from dataclasses import replace
 
 import pytest
 
+from cipherlab.algorithms import get_algorithm
 from cipherlab.algorithms.mlkem import ML_KEM_768
 from cipherlab.backends import BackendInfo, InvalidInputError
 from cipherlab.cli.main import main
@@ -18,7 +20,8 @@ from cipherlab.simulation import client, experiment
 from cipherlab.simulation.client import connect, run_trial, send_quit
 from cipherlab.simulation.experiment import _merge, cpu_clock_step_ms, percentile, run_experiment, summarise
 from cipherlab.simulation.measure import Randomness, measure
-from cipherlab.simulation.protocol import EK, ERR, Channel
+from cipherlab.simulation.kem import EK, KEM
+from cipherlab.simulation.protocol import ERR, Channel
 from cipherlab.simulation.server import serve
 
 
@@ -58,7 +61,8 @@ def server():
         listener = socket.create_server(("127.0.0.1", 0))
         log = io.StringIO()
         thread = threading.Thread(target=serve, args=(backend, listener, log),
-                                  kwargs={"randomness": Randomness(1), "timeout": 5}, daemon=True)
+                                  kwargs={"scenario": KEM, "randomness": Randomness(1), "timeout": 5},
+                                  daemon=True)
         thread.start()
         started.append((listener, thread))
         address = listener.getsockname()[:2]
@@ -78,7 +82,7 @@ def server():
 def test_completed_exchange_counts_bytes_and_keeps_secrets_out(server):
     address, finish = server(FakeKEM())
     rnd = Randomness(1)
-    record = run_trial(FakeKEM(), address, 0, randomness=rnd, timeout=5)
+    record = run_trial(FakeKEM(), address, 0, scenario=KEM, randomness=rnd, timeout=5)
     log = finish()
     assert record["status"] == "completed"
     # EK: 5 + 4 + 1184, FIN: 5 + 32 / CT: 5 + 1088, OK: 5 + 1
@@ -92,7 +96,7 @@ def test_completed_exchange_counts_bytes_and_keeps_secrets_out(server):
 
 def test_different_keys_fail_on_both_sides(server):
     address, finish = server(FakeKEM())
-    record = run_trial(FakeKEM("wrong_k"), address, 0, randomness=Randomness(1), timeout=5)
+    record = run_trial(FakeKEM("wrong_k"), address, 0, scenario=KEM, randomness=Randomness(1), timeout=5)
     log = finish()
     assert record["status"] == "failed" and record["error"] == "key confirmation: different keys"
     assert log[1]["status"] == "failed"
@@ -100,7 +104,7 @@ def test_different_keys_fail_on_both_sides(server):
 
 def test_rejected_key_is_reported(server):
     address, finish = server(FakeKEM("reject"))
-    record = run_trial(FakeKEM(), address, 0, randomness=Randomness(1), timeout=5)
+    record = run_trial(FakeKEM(), address, 0, scenario=KEM, randomness=Randomness(1), timeout=5)
     log = finish()
     assert record["status"] == "failed"
     assert "encaps failed: InvalidInputError" in record["error"]
@@ -109,7 +113,7 @@ def test_rejected_key_is_reported(server):
 
 def test_slow_server_times_out(server):
     address, finish = server(FakeKEM("slow"))
-    record = run_trial(FakeKEM(), address, 0, randomness=Randomness(1), timeout=0.2)
+    record = run_trial(FakeKEM(), address, 0, scenario=KEM, randomness=Randomness(1), timeout=0.2)
     assert record["status"] == "timed out"
     finish()
 
@@ -120,16 +124,17 @@ def test_short_ek_message_does_not_stop_the_server(server, size):
     with connect(address, 5) as sock:
         ch = Channel(sock)
         ch.send(EK, bytes(size))
-        assert ch.receive(ERR) == (ERR, b"EK message too short")
-    record = run_trial(FakeKEM(), address, 1, randomness=Randomness(1), timeout=5)
+        assert ch.receive(ERR) == (ERR, b"opening message too short")
+    record = run_trial(FakeKEM(), address, 1, scenario=KEM, randomness=Randomness(1), timeout=5)
     log = finish()
     assert record["status"] == "completed"           # the next client is still served
-    assert log[1]["status"] == "failed" and f"EK message of {size} bytes is too short" in log[1]["error"]
+    assert log[1]["status"] == "failed" and f"opening message of {size} bytes is too short" in log[1]["error"]
     assert log[2]["status"] == "completed"
 
 
 def test_report_survives_a_server_that_died(server, monkeypatch):
-    monkeypatch.setattr(experiment, "make_mlkem_backend", lambda *_: FakeKEM())
+    entry = replace(get_algorithm("ML-KEM-768"), references={"fake": FakeKEM})
+    monkeypatch.setattr(experiment, "get_algorithm", lambda _: entry)
     address, finish = server(FakeKEM())
 
     def stop_after_first(record):

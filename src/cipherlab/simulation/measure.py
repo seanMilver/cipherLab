@@ -36,7 +36,7 @@ def measure(fn: Callable[[], T], *, memory: bool = False) -> tuple[T, dict[str, 
 
 
 class Randomness:
-    """The random inputs of ML-KEM (d, z on the client; m on the server).
+    """The random inputs of a trial (for ML-KEM: d and z on the client, m on the server).
 
     With no seed they come from the operating system (``os.urandom``), as in real
     use. With a seed they are derived from (seed, trial, name), so a run can be

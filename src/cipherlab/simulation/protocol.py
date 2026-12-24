@@ -1,42 +1,28 @@
-"""The messages client and server exchange over TCP, and how bytes are counted.
+"""How client and server frame their messages over TCP, and how bytes are counted.
 
 Every message is framed as: 1 byte type, 4 bytes length (big-endian), payload.
-One trial on one connection:
+One trial uses one connection. The client's first message starts with the trial
+number (4 bytes); what follows, and every later message, is up to the scenario
+(see scenario.py; kem.py is the ML-KEM key exchange).
 
-    client                                   server
-      | --- EK   trial number (4) + ek -------> |   encaps(ek) -> k, c
-      | <-- CT   c ---------------------------- |
-      |  decaps(dk, c) -> k                     |
-      | --- FIN  confirmation tag (32) -------> |   compare with own tag
-      | <-- OK   1 = same key, 0 = different -- |
-
-The shared key k never travels. FIN carries a hash of k (key confirmation, the
-same idea as TLS's Finished message), so both sides learn whether the exchange
-worked without revealing k. If the server cannot complete, it answers ERR.
+Two message types belong to the transport: ERR (the peer could not continue; the
+payload says why) and QUIT (the client asks the server to stop).
 """
 
 from __future__ import annotations
 
-import hashlib
 import socket
 import struct
 
-__all__ = [
-    "EK", "CT", "FIN", "OK", "ERR", "QUIT", "HEADER", "Channel", "ProtocolError", "confirmation_tag",
-]
+__all__ = ["ERR", "QUIT", "HEADER", "MAX_PAYLOAD", "Channel", "ProtocolError"]
 
-EK, CT, FIN, OK, ERR, QUIT = b"E", b"C", b"F", b"O", b"X", b"Q"
+ERR, QUIT = b"X", b"Q"
 HEADER = 5                     # 1 type byte + 4 length bytes
 MAX_PAYLOAD = 1 << 20          # refuse absurd lengths from a broken peer
 
 
 class ProtocolError(Exception):
     """The peer sent something unexpected or closed the connection early."""
-
-
-def confirmation_tag(k: bytes) -> bytes:
-    """A hash of the shared key, safe to send: it reveals nothing about k itself."""
-    return hashlib.sha3_256(b"cipherlab key confirmation" + k).digest()
 
 
 class Channel:

@@ -24,7 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from cipherlab.simulation.experiment import ExperimentReport, add_server_log, summarise
+from cipherlab.algorithms import DEFAULT_ALGORITHM, get_algorithm
+from cipherlab.simulation.experiment import KEM_OPERATIONS, ExperimentReport, add_server_log
 
 __all__ = ["CONDITIONS", "rebuild", "run_netem", "netem_table"]
 
@@ -70,14 +71,17 @@ def _shell(netem: str, qdisc_file: str, command: list[str]) -> str:
 
 
 def run_condition(name: str, netem: str, out: Path, *, backend: str, trials: int, warmup: int,
-                  seed: int | None, timeout: float, echo: Callable[[str], None] | None = None) -> ExperimentReport:
+                  seed: int | None, timeout: float, algorithm: str = DEFAULT_ALGORITHM,
+                  echo: Callable[[str], None] | None = None) -> ExperimentReport:
     """One condition: server and client containers, the experiment, merged records."""
     _docker("rm", "-f", SERVER, check=False)
     volume = f"{out.resolve()}:/out"
     common = ["--network", NETWORK, "--cap-add", "NET_ADMIN", "-v", volume]
-    server_cmd = ["cipherlab", "serve", "--backend", backend, "--host", "0.0.0.0", "--port", str(PORT),
+    server_cmd = ["cipherlab", "serve", "--algorithm", algorithm, "--backend", backend,
+                  "--host", "0.0.0.0", "--port", str(PORT),
                   "--log", f"/out/{name}.server.jsonl", "--timeout", str(timeout)]
-    client_cmd = ["cipherlab", "simulate", "--backend", backend, "--connect", f"{SERVER}:{PORT}",
+    client_cmd = ["cipherlab", "simulate", "--algorithm", algorithm, "--backend", backend,
+                  "--connect", f"{SERVER}:{PORT}",
                   "--stop-server", "--trials", str(trials), "--warmup", str(warmup),
                   "--timeout", str(timeout), "--json", f"/out/{name}.client.json"]
     if seed is not None:
@@ -143,20 +147,25 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8").strip() if path.exists() else ""
 
 
-def run_netem(backend: str = "dsl", conditions: dict[str, str] | None = None, *, trials: int = 30,
-              warmup: int = 1, seed: int | None = None, timeout: float = 60.0, out: Path | None = None,
+def run_netem(backend: str = "dsl", conditions: dict[str, str] | None = None, *,
+              algorithm: str = DEFAULT_ALGORITHM, trials: int = 30, warmup: int = 1, seed: int | None = None,
+              timeout: float = 60.0, out: Path | None = None,
               echo: Callable[[str], None] | None = None) -> tuple[dict, Path]:
     """Run every condition; returns the combined summary and the folder with all files."""
+    entry = get_algorithm(algorithm)          # fail here, not inside a container
+    scenario = entry.require_scenario()
+    entry.check_backend(backend)
     conditions = conditions or CONDITIONS
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    out = out or ROOT / "benchmark_results" / f"netem-{backend}-{stamp}"
+    out = out or ROOT / "benchmark_results" / f"netem-{entry.name.lower()}-{backend}-{stamp}"
     out.mkdir(parents=True, exist_ok=True)
     image_id = build_image()
     versions = _docker("run", "--rm", IMAGE, "sh", "-c",
                        "python --version; openssl version; tc -V; uname -r").stdout.strip().splitlines()
     _docker("network", "rm", NETWORK, check=False)
     _docker("network", "create", NETWORK)
-    combined = {"backend": backend, "image": IMAGE, "image_id": image_id,
+    combined = {"algorithm": entry.name, "operations": [list(pair) for pair in scenario.operations],
+                "backend": backend, "image": IMAGE, "image_id": image_id,
                 "base_image": "python@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14",
                 "versions": versions, "trials": trials, "warmup": warmup,
                 "started": datetime.now(timezone.utc).isoformat(timespec="seconds"), "conditions": {}}
@@ -165,7 +174,7 @@ def run_netem(backend: str = "dsl", conditions: dict[str, str] | None = None, *,
             if echo:
                 echo(f"condition {name}: netem {netem or 'none'} (each direction)")
             report = run_condition(name, netem, out, backend=backend, trials=trials, warmup=warmup,
-                                   seed=seed, timeout=timeout, echo=echo)
+                                   seed=seed, timeout=timeout, algorithm=entry.name, echo=echo)
             combined["conditions"][name] = {"netem": netem or "none", "summary": report.summary}
             combined.setdefault("implementation", report.setup.get("client", {}))
             (out / "combined.json").write_text(json.dumps(combined, indent=2), encoding="utf-8")
@@ -181,7 +190,7 @@ def rebuild(out: Path) -> dict:
     combined = json.loads((out / "combined.json").read_text(encoding="utf-8"))
     for name, cond in combined["conditions"].items():
         report = ExperimentReport.from_dict(json.loads((out / f"{name}.json").read_text(encoding="utf-8")))
-        report.summary = summarise(report.trials, report.setup["warmup"])
+        report.resummarise()
         report.write_json(out / f"{name}.json")
         (out / f"{name}.txt").write_text(report.to_text(), encoding="utf-8")
         cond["summary"] = report.summary
@@ -199,8 +208,10 @@ def _implementation(combined: dict) -> str:
 
 def netem_table(combined: dict) -> str:
     """One line per condition: outcome, exchange time, and how much of it was not computing."""
+    algorithm = combined.get("algorithm", "ML-KEM-768")        # runs saved before 24.12 were all ML-KEM-768
+    ops = [op for op, _ in combined.get("operations", KEM_OPERATIONS)]
     lines = [
-        f"Client-server experiment under network conditions: ML-KEM-768, backend {combined['backend']}",
+        f"Client-server experiment under network conditions: {algorithm}, backend {combined['backend']}",
         f"  implementation : {_implementation(combined)}",
         f"  image          : {combined['image_id'][:19]} from {combined['base_image'][:26]}...",
         f"  software       : {', '.join(combined['versions'])}",
@@ -215,7 +226,7 @@ def netem_table(combined: dict) -> str:
         st = s["status"]
         t = s["times_ms"]
         total = t.get("total wall", {})
-        compute = sum(t[k]["median"] for k in ("keygen wall", "encaps wall", "decaps wall") if k in t)
+        compute = sum(t[f"{op} wall"]["median"] for op in ops if f"{op} wall" in t)
         other = t.get("other wall", {})
         nan = float("nan")
         lines.append(
@@ -223,7 +234,7 @@ def netem_table(combined: dict) -> str:
             f"{total.get('median', nan):>11.0f}{total.get('p95', nan):>10.0f}{compute:>12.0f}"
             f"{other.get('median', nan):>10.0f}{other.get('p95', nan):>10.0f}")
     lines += ["",
-              "  compute = median keygen + encaps + decaps.",
-              "  other = per trial, the exchange minus its three operations (network delay, resending after",
+              f"  compute = median {' + '.join(ops)}.",
+              "  other = per trial, the exchange minus its operations (network delay, resending after",
               "  loss, transfer time, connection set-up); median and p95 over the trials."]
     return "\n".join(lines)

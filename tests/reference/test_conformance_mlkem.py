@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from cipherlab.algorithms.mlkem import ML_KEM_768
-from cipherlab.backends.dsl import ML_KEM_EXAMPLE, ML_KEM_OPERATIONS, DSLBackend
+from cipherlab.algorithms.mlkem import ML_KEM_768, ML_KEM_EXAMPLE, ML_KEM_OPERATIONS
+from cipherlab.backends.dsl import DSLBackend
 from cipherlab.backends.openssl import OpenSSLMLKEM, find_openssl
 from cipherlab.cli.main import main
 from cipherlab.conformance import load_mlkem_acvp, run_suite

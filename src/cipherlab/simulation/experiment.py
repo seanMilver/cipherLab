@@ -2,7 +2,11 @@
 
 By default the experiment starts the server as a separate process on this
 machine; with ``connect`` it uses a server that is already running elsewhere
-(step 5 will put client and server in containers with network conditions).
+(netem.py puts client and server in containers with network conditions).
+
+The algorithm's entry (``--algorithm``) supplies the backend and the scenario, i.e.
+what one trial is. The report records the scenario's operations, so a saved report
+can be summarised again later without knowing the algorithm.
 
 The first ``warmup`` trials are run but left out of the statistics: the first
 run of a program is often slower (files, caches), which says nothing about the
@@ -24,18 +28,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from cipherlab.backends.registry import make_mlkem_backend
+from cipherlab.algorithms import DEFAULT_ALGORITHM, get_algorithm
 from cipherlab.simulation.client import run_trial, send_quit
 from cipherlab.simulation.measure import Randomness
 
 __all__ = ["ExperimentReport", "add_server_log", "cpu_clock_step_ms", "percentile", "run_experiment", "summarise"]
 
 STATUSES = ("completed", "failed", "timed out")
-# (record, measurement) pairs summarised in the report; client-side unless marked server.
-MEASURES = (
-    ("keygen", "client keygen"), ("encaps", "server encaps"), ("decaps", "client decaps"),
-    ("total", "whole exchange"),
-)
+
+KEM_OPERATIONS = (("keygen", "client"), ("encaps", "server"), ("decaps", "client"))
+"""The operations of reports saved before they were recorded; all of those were ML-KEM."""
+
+
+def operations_of(setup: dict) -> tuple[tuple[str, str], ...]:
+    """(operation, side) pairs of the scenario a report was made with."""
+    return tuple(tuple(pair) for pair in setup.get("operations", KEM_OPERATIONS))
 
 
 def cpu_clock_step_ms(samples: int = 3) -> float:
@@ -59,7 +66,8 @@ def percentile(values: list[float], p: float) -> float:
     return ordered[max(0, math.ceil(p / 100 * len(ordered)) - 1)]
 
 
-def summarise(trials: list[dict], warmup: int = 0) -> dict:
+def summarise(trials: list[dict], warmup: int = 0,
+              operations: tuple[tuple[str, str], ...] = KEM_OPERATIONS) -> dict:
     measured = [t for t in trials if t["trial"] >= warmup]
     done = [t for t in measured if t["status"] == "completed"]
     summary: dict = {
@@ -70,7 +78,8 @@ def summarise(trials: list[dict], warmup: int = 0) -> dict:
         "times_ms": {},
         "bytes": {},
     }
-    for key, _ in MEASURES:
+    ops = [op for op, _ in operations]
+    for key in (*ops, "total"):
         for metric in ("wall_ns", "cpu_ns", "peak_bytes"):
             values = [t[key][metric] for t in done if metric in t.get(key, {})]
             if not values:
@@ -85,7 +94,6 @@ def summarise(trials: list[dict], warmup: int = 0) -> dict:
     # Per trial: the part of the exchange that was not computing (network, waiting, set-up).
     # Taken per trial and then the median -- not "median total minus median of each step",
     # which is wrong when computing time varies from trial to trial.
-    ops = ("keygen", "encaps", "decaps")
     other = [t["total"]["wall_ns"] - sum(t[k]["wall_ns"] for k in ops)
              for t in done if all("wall_ns" in t.get(k, {}) for k in ops)]
     if other:
@@ -115,6 +123,9 @@ class ExperimentReport:
     def write_json(self, path: Path) -> None:
         Path(path).write_text(json.dumps(self.to_dict(), indent=2), encoding="utf-8")
 
+    def resummarise(self) -> None:
+        self.summary = summarise(self.trials, self.setup["warmup"], operations_of(self.setup))
+
     def to_text(self) -> str:
         s, su = self.setup, self.summary
         lines = [
@@ -122,6 +133,7 @@ class ExperimentReport:
             f"  client         : {_name(s['client'])}",
             f"  server         : {_name(s['server'])}",
             f"  address        : {s['address']} ({'server started here' if s['local_server'] else 'remote server'})",
+            *([f"  scenario       : {s['scenario']} ({s['flow']})"] if s.get("scenario") else []),
             f"  trials         : {su['trials']} measured + {su['warmup_left_out']} warm-up, timeout {s['timeout_s']} s",
             f"  randomness     : {s['randomness']}",
             f"  run            : {s['started']}, Python {s['python']}, {s['platform']}",
@@ -149,13 +161,23 @@ class ExperimentReport:
             lines += ["", f"  warning: could not tell the server to stop ({s['stop_server_error']})"]
         lines += ["", "  wall = real time, including waiting; cpu = time spent computing in that process"
                   f" (its clock moves in steps of {s['cpu_clock_step_ms']:.1f} ms here).",
-                  "  encaps is measured on the server; keygen, decaps and the whole exchange on the client."]
+                  _where_measured(operations_of(s))]
         if s["memory"]:
             lines.append("  memory was tracked, which slows Python down: compare times only from runs without --memory.")
         if "openssl-cli" in (s["client"].get("engine"), s["server"].get("engine")):
             lines.append("  openssl-cli: each operation starts an openssl process; its work is in wall time,"
                          " not in this process's cpu time.")
         return "\n".join(lines)
+
+
+def _where_measured(operations: tuple[tuple[str, str], ...]) -> str:
+    """For ML-KEM: "encaps is measured on the server; keygen, decaps and the whole exchange on the client." """
+    server = [op for op, side in operations if side == "server"]
+    client = [op for op, side in operations if side != "server"]
+    on_client = f"{', '.join(client)} and the whole exchange" if client else "the whole exchange"
+    if not server:
+        return f"  {on_client} are measured on the client."
+    return f"  {' and '.join(server)} {'is' if len(server) == 1 else 'are'} measured on the server; {on_client} on the client."
 
 
 def _name(info: dict) -> str:
@@ -165,6 +187,7 @@ def _name(info: dict) -> str:
 def run_experiment(
     backend: str = "dsl",
     *,
+    algorithm: str = DEFAULT_ALGORITHM,
     trials: int = 30,
     warmup: int = 1,
     seed: int | None = None,
@@ -175,24 +198,28 @@ def run_experiment(
     stop_server: bool = False,
     progress: Callable[[dict], None] | None = None,
 ) -> ExperimentReport:
-    """Run ``warmup + trials`` key exchanges and summarise them.
+    """Run ``warmup + trials`` trials of the algorithm's scenario and summarise them.
 
     With ``connect`` the server runs elsewhere; ``stop_server`` then sends it QUIT at
     the end, and its log can be added later with :func:`add_server_log`.
     """
-    client = make_mlkem_backend(backend, source)
+    entry = get_algorithm(algorithm)
+    scenario = entry.require_scenario()
+    client = entry.backend(backend, source)
     randomness = Randomness(seed)
     server_log: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="cipherlab-sim-") as tmp:
         proc = None
         if connect is None:
             log_path = Path(tmp) / "server.jsonl"
-            proc, address = _start_server(backend, source, log_path, seed, timeout, memory)
+            proc, address = _start_server(entry.name, backend, source, log_path, seed, timeout, memory)
         else:
             address = connect
         try:
             setup = {
-                "algorithm": client.spec.name, "client": client.info.as_dict(), "server": {},
+                "algorithm": client.spec.name, "scenario": scenario.name, "flow": scenario.flow,
+                "operations": [list(pair) for pair in scenario.operations],
+                "client": client.info.as_dict(), "server": {},
                 "address": f"{address[0]}:{address[1]}", "local_server": proc is not None,
                 "timeout_s": timeout, "warmup": warmup, "randomness": randomness.describe(),
                 "memory": memory, "python": platform.python_version(),
@@ -202,7 +229,8 @@ def run_experiment(
             }
             records = []
             for n in range(warmup + trials):
-                record = run_trial(client, address, n, randomness=randomness, timeout=timeout, memory=memory)
+                record = run_trial(client, address, n, scenario=scenario, randomness=randomness,
+                                   timeout=timeout, memory=memory)
                 record["warmup"] = n < warmup
                 records.append(record)
                 if progress:
@@ -226,19 +254,21 @@ def add_server_log(report: ExperimentReport, server_log: list[dict]) -> None:
     if server_log and "server" in server_log[0]:
         report.setup["server"] = server_log[0]["server"]
         server_log = server_log[1:]
-    _merge(report.trials, server_log)
-    report.summary = summarise(report.trials, report.setup["warmup"])
+    _merge(report.trials, server_log, operations_of(report.setup))
+    report.resummarise()
 
 
-def _merge(records: list[dict], server_records: list[dict]) -> None:
-    """Add the server's encaps measurement to the client's record of the same trial."""
+def _merge(records: list[dict], server_records: list[dict],
+           operations: tuple[tuple[str, str], ...] = KEM_OPERATIONS) -> None:
+    """Add the server's measurements (ML-KEM: encaps) to the client's record of the same trial."""
     by_trial = {r["trial"]: r for r in server_records if r.get("trial") is not None}
     for record in records:
         server = by_trial.get(record["trial"])
         if server is None:
             continue
-        if "encaps" in server:
-            record["encaps"] = server["encaps"]
+        for op, side in operations:
+            if side == "server" and op in server:
+                record[op] = server[op]
         record["server_status"] = server["status"]
         if server["status"] != "completed" and record["status"] == "completed":
             record["status"] = server["status"]      # both sides must agree it worked
@@ -246,8 +276,8 @@ def _merge(records: list[dict], server_records: list[dict]) -> None:
             record["error"] = f"server: {server['error']}"
 
 
-def _start_server(backend, source, log_path, seed, timeout, memory):
-    cmd = [sys.executable, "-m", "cipherlab.simulation.server", "--backend", backend,
+def _start_server(algorithm, backend, source, log_path, seed, timeout, memory):
+    cmd = [sys.executable, "-m", "cipherlab.simulation.server", "--algorithm", algorithm, "--backend", backend,
            "--port", "0", "--log", str(log_path), "--timeout", str(timeout)]
     if source:
         cmd += ["--source", str(source)]

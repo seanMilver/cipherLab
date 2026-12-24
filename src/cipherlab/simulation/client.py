@@ -1,4 +1,4 @@
-"""The client side of one trial: keygen, send ek, receive c, decaps, confirm."""
+"""The client side of a trial: connect, let the scenario run, record time, bytes and status."""
 
 from __future__ import annotations
 
@@ -6,13 +6,13 @@ import errno
 import os
 import select
 import socket
-import struct
 import sys
 import time
 
-from cipherlab.backends.base import AlgorithmBackend, BackendError, run_checked
-from cipherlab.simulation.measure import Randomness, measure
-from cipherlab.simulation.protocol import CT, EK, FIN, OK, QUIT, Channel, ProtocolError, confirmation_tag
+from cipherlab.backends.base import AlgorithmBackend, BackendError
+from cipherlab.simulation.measure import Randomness
+from cipherlab.simulation.protocol import QUIT, Channel, ProtocolError
+from cipherlab.simulation.scenario import ClientTrial, Scenario
 
 __all__ = ["connect", "run_trial", "send_quit"]
 
@@ -50,37 +50,39 @@ def connect(address: tuple[str, int], timeout: float) -> socket.socket:
     raise error or OSError(f"no address found for {address[0]}")
 
 
-def run_trial(backend: AlgorithmBackend, address: tuple[str, int], trial: int, *,
+def run_trial(backend: AlgorithmBackend, address: tuple[str, int], trial: int, *, scenario: Scenario,
               randomness: Randomness, timeout: float, memory: bool = False) -> dict:
-    """One complete key exchange. Returns timings, byte counts and a status, never keys.
+    """One complete trial of ``scenario``. Returns timings, byte counts and a status, never keys.
 
-    ``total`` is the whole exchange as the client sees it, from connecting to the
-    server's answer: client keygen + network + server encaps + client decaps.
+    ``total`` is the whole trial as the client sees it, from its first operation to the
+    server's last answer (for ML-KEM: client keygen + network + server encaps + client decaps).
     """
     record: dict = {"trial": trial, "status": "failed"}
-    ch = None
+    channels: list[Channel] = []
+
+    def open_channel() -> Channel:
+        if channels:
+            raise ProtocolError("a trial uses one connection")
+        channels.append(Channel(connect(address, timeout)))
+        return channels[0]
+
     start = time.perf_counter_ns()
     try:
-        keys, record["keygen"] = measure(lambda: run_checked(backend, "keygen", {
-            "d": randomness.bytes(trial, "d"), "z": randomness.bytes(trial, "z")}), memory=memory)
-        with connect(address, timeout) as sock:
-            ch = Channel(sock)
-            ch.send(EK, struct.pack(">I", trial) + keys["ek"])
-            _, c = ch.receive(CT)
-            out, record["decaps"] = measure(lambda: run_checked(
-                backend, "decaps", {"dk": keys["dk"], "c": c}), memory=memory)
-            ch.send(FIN, confirmation_tag(out["k"]))
-            _, same = ch.receive(OK)
-        record["status"] = "completed" if same == b"\x01" else "failed"
-        if same != b"\x01":
-            record["error"] = "key confirmation: different keys"
+        problem = scenario.client(ClientTrial(backend, trial, randomness, memory, record, open_channel))
+        if problem is None:
+            record["status"] = "completed"
+        else:
+            record["error"] = problem
     except (socket.timeout, TimeoutError):
         record["status"] = "timed out"
     except (BackendError, ProtocolError, OSError) as exc:
         record["error"] = f"{type(exc).__name__}: {exc}"[:200]
+    finally:
+        for ch in channels:
+            ch.sock.close()
     record["total"] = {"wall_ns": time.perf_counter_ns() - start}
-    record["bytes_sent"] = ch.bytes_sent if ch else 0
-    record["bytes_received"] = ch.bytes_received if ch else 0
+    record["bytes_sent"] = channels[0].bytes_sent if channels else 0
+    record["bytes_received"] = channels[0].bytes_received if channels else 0
     return record
 
 

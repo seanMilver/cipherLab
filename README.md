@@ -5,17 +5,17 @@ A domain-specific language for describing cryptographic algorithms, compiling th
 ## Project layout
 
 ```
-docs/                 Architecture, DSL specification, requirements, acceptance criteria
+docs/                 Architecture, DSL specification, adding an algorithm
 examples/             Example cipherLab programs
 src/cipherlab/
   cli/                Command-line interface
   frontend/           Lexer, parser, AST
   compiler/           Semantic checks and translation to Python
   runtime/            Executes compiled algorithms
-  algorithms/         Algorithm descriptions (operations, input/output names and sizes)
-  backends/           Uniform backend interface; DSL and OpenSSL implementations of ML-KEM
+  algorithms/         Algorithm registry: each algorithm's operations, program, vectors, reference backends, scenario
+  backends/           Uniform backend interface; the DSL backend and OpenSSL
   conformance/        Reference tests: ACVP vectors -> match report
-  simulation/         Client/server experiment over TCP, measurements, network conditions
+  simulation/         Client/server experiment over TCP (transport + scenarios such as the KEM exchange), network conditions
   benchmarking/       Timing, memory and throughput measurements
   demo.py             The end-to-end demo (`cipherlab demo`)
 tests/
@@ -82,6 +82,11 @@ unchanged on any of them. For ML-KEM-768 there are three:
 Reports never contain secret values (private keys, shared keys, random inputs), only names,
 sizes, positions, times and counts.
 
+Every command below takes `--algorithm NAME` (default `ML-KEM-768`). `cipherlab algorithms` lists the
+registered algorithms with their backends, whether they have reference vectors, and their
+client-server scenario. Each algorithm is described once in `src/cipherlab/algorithms/`, so adding
+one needs no change to the commands: see [docs/adding-an-algorithm.md](docs/adding-an-algorithm.md).
+
 ### Reference tests: the match report
 
 ```
@@ -124,7 +129,7 @@ or `timed out`. The summary gives the success rate and the median and 95th perce
 |---|---|---|
 | `--trials N` | 30 | measured trials |
 | `--warmup N` | 1 | first trials run but left out of the statistics |
-| `--seed N` | none (`os.urandom`) | derive d, z and m from a seed, so a run can be repeated exactly |
+| `--seed N` | none (`os.urandom`) | derive the random inputs (ML-KEM: d, z and m) from a seed, so a run can be repeated exactly |
 | `--timeout S` | 60 | seconds to wait for each message before a trial counts as timed out |
 | `--memory` | off | also measure peak memory with `tracemalloc`; makes Python about 3x slower, so compare times only from runs without it |
 
@@ -155,7 +160,7 @@ in each direction: `delay 20ms` means a round trip of 40 ms.
 
 Built-in conditions: `baseline`, `delay-20ms`, `delay-100ms`, `jitter-50ms` (50 ms +/- 20 ms),
 `loss-2%`, `loss-10%`, `rate-256kbit`; or `NAME=NETEM-ARGS` for your own. Results go to
-`benchmark_results/netem-<backend>-<time>/`: a report per condition plus `combined.txt`, a table with
+`benchmark_results/netem-<algorithm>-<backend>-<time>/`: a report per condition plus `combined.txt`, a table with
 the median and p95 exchange time and the part of each exchange that was not computing (network,
 resending, set-up). Each report records the image id, software versions and the netem settings
 actually installed. All 7 conditions with 30 trials take about 2 minutes with
@@ -170,7 +175,7 @@ cipherlab demo --pause
 One command from the specification to the report: (1) compile the ML-KEM-768 spec and list its
 blocks, (2) show the backend and its operations, (3) the match report, (4) the client-server
 experiment, (5) the network-conditions table. Everything is saved in
-`benchmark_results/demo-<backend>-<time>/` with a `summary.md` that also records the git commit and
+`benchmark_results/demo-<algorithm>-<backend>-<time>/` with a `summary.md` that also records the git commit and
 versions.
 
 | Option | |
@@ -180,10 +185,11 @@ versions.
 | `--full` | all NIST cases and 30 exchanges |
 | `--network` | run three conditions live in Docker (baseline, 100 ms delay, 10% loss) |
 | `--backend openssl` | the same demo with OpenSSL, in a few seconds |
+| `--algorithm NAME` | another registered algorithm (it needs reference vectors and a scenario) |
 
 ### Tests
 
-`pytest` runs the fast tests (about 520, under a minute). Tests that need OpenSSL are skipped when it
+`pytest` runs the fast tests (about 580, under a minute). Tests that need OpenSSL are skipped when it
 is not found. `pytest -m slow` runs only the slow ones: the remaining NIST vectors on the
 interpreter, and a Docker test that checks 20 ms of delay adds three round trips (skipped when
 Docker is not running). `pytest -m ""` runs everything.

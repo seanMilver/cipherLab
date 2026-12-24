@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 from cipherlab import __version__
-from cipherlab.backends.registry import MLKEM_BACKENDS
+from cipherlab.algorithms import DEFAULT_ALGORITHM
 from cipherlab.compiler.compiler import CompileError, compile_source
 from cipherlab.frontend.parser import ParseError
 from cipherlab.runtime.runtime import ExecutionError, execute
@@ -52,15 +52,38 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     return 0
 
 
+def _algorithms(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+    """List the registered algorithms and what the pipeline can do with each."""
+    from cipherlab.algorithms import algorithm_names, get_algorithm
+
+    root = Path(__file__).resolve().parents[3]
+    for name in algorithm_names():
+        e = get_algorithm(name)
+        try:
+            source = e.source.resolve().relative_to(root).as_posix()
+        except ValueError:
+            source = str(e.source)
+        scenario = f"{e.scenario.name} ({e.scenario.flow})" if e.scenario else "none (no simulate / netem)"
+        print(f"{e.name}{'  (default)' if e.name == DEFAULT_ALGORITHM else ''}")
+        print(f"  standard   : {e.spec.standard}, {e.spec.kind}")
+        print(f"  program    : {source}")
+        print(f"  operations : {', '.join(f'{op} -> {block}' for op, block in e.blocks.items())}")
+        print(f"  backends   : {', '.join(e.backends)}")
+        print(f"  vectors    : {'yes (cipherlab conformance)' if e.vectors else 'none (no conformance)'}")
+        print(f"  scenario   : {scenario}")
+    return 0
+
+
 def _conformance(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """Run the ML-KEM-768 ACVP vectors against one implementation and print the match report."""
+    """Run an algorithm's reference vectors against one implementation and print the match report."""
+    from cipherlab.algorithms import get_algorithm
     from cipherlab.backends import BackendError
-    from cipherlab.backends.registry import make_mlkem_backend
-    from cipherlab.conformance import load_mlkem_acvp, run_suite
+    from cipherlab.conformance import run_suite
 
     try:
-        backend = make_mlkem_backend(args.backend, args.source)
-        suite = load_mlkem_acvp(args.vectors) if args.vectors else load_mlkem_acvp()
+        entry = get_algorithm(args.algorithm)
+        backend = entry.backend(args.backend, args.source)
+        suite = entry.load_vectors(args.vectors)
     except (OSError, ValueError, BackendError, ParseError, CompileError) as exc:
         parser.exit(2, f"cipherlab: error: {exc}\n")
 
@@ -76,7 +99,7 @@ def _conformance(args: argparse.Namespace, parser: argparse.ArgumentParser) -> i
 
 
 def _simulate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
-    """Run the ML-KEM-768 client-server experiment and print its summary."""
+    """Run the client-server experiment and print its summary."""
     from cipherlab.backends import BackendError
     from cipherlab.simulation.experiment import run_experiment
 
@@ -85,7 +108,7 @@ def _simulate(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         print(f"  {label} {r['trial']:<4} {r['status']:<10} {r['total']['wall_ns'] / 1e6:9.1f} ms", flush=True)
 
     try:
-        report = run_experiment(args.backend, trials=args.trials, warmup=args.warmup, seed=args.seed,
+        report = run_experiment(args.backend, algorithm=args.algorithm, trials=args.trials, warmup=args.warmup, seed=args.seed,
                                 timeout=args.timeout, memory=args.memory, source=args.source,
                                 connect=args.connect, stop_server=args.stop_server, progress=progress if args.verbose else None)
     except (OSError, ValueError, RuntimeError, BackendError, ParseError, CompileError) as exc:
@@ -112,10 +135,10 @@ def _netem(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             parser.exit(2, f"cipherlab: error: unknown condition {name!r}; known: {', '.join(CONDITIONS)},"
                            " or NAME=NETEM-ARGS\n")
     try:
-        combined, out = run_netem(args.backend, conditions, trials=args.trials, warmup=args.warmup,
-                                  seed=args.seed, timeout=args.timeout, out=args.out,
+        combined, out = run_netem(args.backend, conditions, algorithm=args.algorithm, trials=args.trials,
+                                  warmup=args.warmup, seed=args.seed, timeout=args.timeout, out=args.out,
                                   echo=(lambda line: print(line, flush=True)) if args.verbose else None)
-    except (OSError, RuntimeError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         parser.exit(2, f"cipherlab: error: {exc}\n")
     print(netem_table(combined))
     print(f"\nall reports in {out}")
@@ -129,10 +152,21 @@ def _demo(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from cipherlab.demo import run_demo
 
     try:
-        ok, _ = run_demo(args.backend, full=args.full, network=args.network, out=args.out, pause=args.pause)
-    except (OSError, RuntimeError, BackendError, ParseError, CompileError) as exc:
+        ok, _ = run_demo(args.backend, algorithm=args.algorithm, full=args.full, network=args.network,
+                         out=args.out, pause=args.pause)
+    except (OSError, RuntimeError, ValueError, BackendError) as exc:
         parser.exit(2, f"cipherlab: error: {exc}\n")
     return 0 if ok else 1
+
+
+def _algorithm_options(p: argparse.ArgumentParser, *, source: bool = True) -> None:
+    p.add_argument("--algorithm", default=DEFAULT_ALGORITHM, metavar="NAME",
+                   help=f"default {DEFAULT_ALGORITHM} (see: cipherlab algorithms)")
+    p.add_argument("--backend", default="dsl", help="dsl (the .cdsl program, default), interpreter (the same"
+                   " program on the reference interpreter), or a reference such as openssl")
+    if source:
+        p.add_argument("--source", type=Path, help="another .cdsl file for the DSL backends (default: the"
+                       " algorithm's own program)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -147,22 +181,20 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--input-hex", action="append", default=[], metavar="NAME=HEX",
                      help="provide a byte input as hexadecimal; repeat for multiple inputs")
 
-    conf = subcommands.add_parser("conformance", help="run NIST ML-KEM-768 vectors and print a match report")
-    conf.add_argument("--backend", choices=MLKEM_BACKENDS, default="dsl",
-                      help="implementation to test (default: the DSL ML-KEM-768)")
-    conf.add_argument("--source", type=Path, help="DSL source file (default: examples/ml_kem/ml_kem_768.cdsl)")
-    conf.add_argument("--vectors", type=Path, help="ACVP fixture (default: tests/fixtures/ml_kem_768_acvp.json)")
+    subcommands.add_parser("algorithms", help="list the algorithms and what each one supports")
+
+    conf = subcommands.add_parser("conformance", help="run an algorithm's reference vectors and print a match report")
+    _algorithm_options(conf)
+    conf.add_argument("--vectors", type=Path, help="vector file (default: the algorithm's own fixture)")
     conf.add_argument("--limit", type=int, metavar="N", help="run only the first N cases of each group")
     conf.add_argument("--json", type=Path, metavar="FILE", help="also write the full report as JSON")
     conf.add_argument("-v", "--verbose", action="store_true", help="print each case as it finishes")
 
-    sim = subcommands.add_parser("simulate", help="run the ML-KEM-768 client-server experiment over TCP")
-    sim.add_argument("--backend", choices=MLKEM_BACKENDS, default="dsl",
-                     help="implementation used by client and server (default: the DSL ML-KEM-768)")
-    sim.add_argument("--source", type=Path, help="DSL source file (default: examples/ml_kem/ml_kem_768.cdsl)")
+    sim = subcommands.add_parser("simulate", help="run the client-server experiment over TCP")
+    _algorithm_options(sim)
     sim.add_argument("--trials", type=int, default=30, help="measured trials (default 30, NFR-03 minimum)")
     sim.add_argument("--warmup", type=int, default=1, help="extra first trials left out of the statistics")
-    sim.add_argument("--seed", type=int, help="derive d, z, m from this seed (repeatable) instead of os.urandom")
+    sim.add_argument("--seed", type=int, help="derive the random inputs from this seed (repeatable) instead of os.urandom")
     sim.add_argument("--timeout", type=float, default=60.0, help="seconds to wait for each message (NFR-04)")
     sim.add_argument("--memory", action="store_true", help="also measure peak memory (slower)")
     sim.add_argument("--connect", type=_host_port, metavar="HOST:PORT", help="use a server that is already running")
@@ -171,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     sim.add_argument("-v", "--verbose", action="store_true", help="print each trial as it finishes")
 
     net = subcommands.add_parser("netem", help="run the experiment under network conditions (Docker + tc netem)")
-    net.add_argument("--backend", choices=MLKEM_BACKENDS, default="dsl")
+    _algorithm_options(net, source=False)
     net.add_argument("--conditions", metavar="LIST",
                      help="comma-separated names (baseline, delay-20ms, ...) or NAME=NETEM-ARGS; default: all")
     net.add_argument("--trials", type=int, default=30)
@@ -182,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     net.add_argument("-v", "--verbose", action="store_true")
 
     demo = subcommands.add_parser("demo", help="the joint demo: spec, reference tests, client-server, network")
-    demo.add_argument("--backend", choices=["dsl", "openssl"], default="dsl")
+    _algorithm_options(demo, source=False)
     demo.add_argument("--full", action="store_true", help="all NIST cases and 30 exchanges (minutes, not seconds)")
     demo.add_argument("--network", action="store_true", help="run three network conditions live in Docker")
     demo.add_argument("--pause", action="store_true", help="wait for Enter between steps")
@@ -208,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run(args, run)
     if args.command == "conformance":
         return _conformance(args, conf)
+    if args.command == "algorithms":
+        return _algorithms(args, parser)
     parser.print_help()
     return 0
 
