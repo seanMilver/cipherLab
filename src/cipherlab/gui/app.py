@@ -115,6 +115,32 @@ def create_app(results_dir: Path | None = None) -> FastAPI:
                 else str(folder)
         return data
 
+    @app.get("/api/experiments")
+    def experiments() -> list[dict]:
+        """Every saved experiment for screen 4, newest first."""
+        from cipherlab.gui.results import list_experiments
+        return list_experiments(results)
+
+    @app.get("/api/experiment")
+    def experiment(id: str) -> dict:
+        """One saved experiment with its traceability (which build, which NIST run, which image)."""
+        from cipherlab.gui.results import ResultNotFound, load_experiment
+        try:
+            return load_experiment(results, id)
+        except ResultNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+
+    @app.get("/api/experiment/file")
+    def experiment_file(id: str):
+        """The saved report file itself, with every trial ("Export JSON")."""
+        from cipherlab.gui.results import ResultNotFound, experiment_path
+        try:
+            path = experiment_path(results, id)
+        except ResultNotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
+        return FileResponse(path, media_type="application/json",
+                            filename=id.replace("/", "_") + ".json")
+
     if (STATIC / "index.html").is_file():
         app.mount("/assets", StaticFiles(directory=STATIC / "assets", check_dir=False), name="assets")
 

@@ -46,3 +46,21 @@ def test_conformance_rejects_unknown_backend_and_empty_choice():
     client = TestClient(create_app())
     assert client.post("/api/conformance", json={"backend": "nope"}).status_code == 400
     assert client.post("/api/conformance", json={"cases": ["no such case"]}).status_code == 400
+
+
+def test_experiment_endpoints(tmp_path):
+    client = TestClient(create_app(results_dir=tmp_path / "benchmark_results"))
+    assert client.get("/api/experiments").json() == []
+    assert client.get("/api/experiment", params={"id": "nope/none"}).status_code == 404
+
+
+def test_export_gives_the_saved_file_and_nothing_else(tmp_path):
+    import json
+    root = tmp_path / "benchmark_results"
+    (root / "demo-dsl-1").mkdir(parents=True)
+    report = {"setup": {"client": {}}, "summary": {"times_ms": {}}, "trials": [{"trial": 0}]}
+    (root / "demo-dsl-1" / "2-client-server.json").write_text(json.dumps(report))
+    (tmp_path / "secret.json").write_text("{}")
+    client = TestClient(create_app(results_dir=root))
+    assert client.get("/api/experiment/file", params={"id": "demo-dsl-1/2-client-server"}).json() == report
+    assert client.get("/api/experiment/file", params={"id": "../secret"}).status_code == 404
